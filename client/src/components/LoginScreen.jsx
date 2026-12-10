@@ -47,7 +47,7 @@ export default function LoginScreen({ onLoginSuccess }) {
                 style={{ fontSize: 18, padding: "8px 10px" }}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. aditya"
+                placeholder="Enter user ID..."
                 autoFocus
                 required
               />
