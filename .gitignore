@@ -19,3 +19,6 @@ yarn-error.log*
 *.log
 .gemini/
 DESIGN_GUIDE.md
+.env
+.env.local
+dist/
