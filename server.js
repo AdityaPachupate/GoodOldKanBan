@@ -28,6 +28,10 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, version: "v1.2.0" });
 });
 
+app.get(["/ping", "/api/ping"], (_req, res) => {
+  res.status(200).json({ ok: true, status: "awake", timestamp: new Date().toISOString() });
+});
+
 app.use("/api/auth", authRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api", boardRoutes);
@@ -41,6 +45,40 @@ if (fs.existsSync(distDir)) {
   });
 }
 
+const KEEP_AWAKE_INTERVAL_MS = 14 * 60 * 1000;
+
+function resolveKeepAwakeUrl() {
+  const raw = (process.env.KEEP_AWAKE_URL || process.env.RENDER_EXTERNAL_URL || "").trim();
+  if (!raw) return null;
+  const normalized = raw.replace(/\/+$/, "");
+  if (/\/(ping|api\/ping|api\/health)$/.test(normalized)) {
+    return normalized;
+  }
+  return `${normalized}/ping`;
+}
+
+function startKeepAwakePing() {
+  const targetUrl = resolveKeepAwakeUrl();
+  if (!targetUrl) return;
+
+  const ping = async () => {
+    try {
+      const res = await fetch(targetUrl, {
+        method: "GET",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        console.warn(`Keep-awake ping returned ${res.status} from ${targetUrl}`);
+      }
+    } catch (err) {
+      console.warn(`Keep-awake ping failed for ${targetUrl}:`, err.message);
+    }
+  };
+
+  console.log(`Keep-awake ping enabled: ${targetUrl} every 14m`);
+  setInterval(ping, KEEP_AWAKE_INTERVAL_MS).unref();
+}
+
 async function start() {
   if (!process.env.DATABASE_URL) {
     console.error("ERROR: DATABASE_URL is not set. Copy .env.example to .env and configure PostgreSQL.");
@@ -50,6 +88,7 @@ async function start() {
   await initDatabase();
   app.listen(PORT, () => {
     console.log(`GoodOld Kanban server listening on port ${PORT}`);
+    startKeepAwakePing();
   });
 }
 

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   column_id TEXT REFERENCES columns(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
   position INT NOT NULL DEFAULT 0,
+  priority INT CHECK (priority IS NULL OR priority >= 1),
   is_archived BOOLEAN NOT NULL DEFAULT false,
   archived_at TIMESTAMPTZ,
   created_by INT REFERENCES users(id) ON DELETE SET NULL,

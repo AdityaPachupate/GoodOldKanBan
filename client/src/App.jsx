@@ -264,7 +264,7 @@ export default function App() {
     );
   }
 
-  async function handleDropTask(targetColId, droppedTaskId) {
+  async function handleDropTask(targetColId, droppedTaskId, targetPosition = null) {
     const movingId = droppedTaskId || dragRef.current.taskId;
     const fromColId =
       dragRef.current.fromColId ||
@@ -274,14 +274,20 @@ export default function App() {
     dragRef.current = { taskId: null, fromColId: null };
     setDragTaskId(null);
 
-    if (!movingId || fromColId === targetColId) {
+    if (!movingId) return;
+    if (fromColId === targetColId && (targetPosition === null || targetPosition === undefined)) {
       return;
     }
+
     try {
-      await api.moveTask(movingId, targetColId);
+      await api.moveTask(movingId, targetColId, targetPosition);
       await loadBoard(true);
-      const targetCol = board.columns.find((c) => c.id === targetColId);
-      setStatusMsg(`Task moved to "${targetCol ? targetCol.name : "column"}".`);
+      if (fromColId === targetColId) {
+        setStatusMsg("Task order updated.");
+      } else {
+        const targetCol = board.columns.find((c) => c.id === targetColId);
+        setStatusMsg(`Task moved to "${targetCol ? targetCol.name : "column"}".`);
+      }
     } catch (err) {
       showModal("Error", err.message);
     }
@@ -345,8 +351,10 @@ export default function App() {
         />
       )}
 
-      {/* TOP BANNER */}
-      <div id="site-banner">
+      {user && (
+        <>
+          {/* TOP BANNER */}
+          <div id="site-banner">
         <div>
           🖥️ <strong>GoodOld Kanban</strong> &nbsp;|&nbsp;{" "}
           <a
@@ -503,10 +511,12 @@ export default function App() {
               >
                 Logout
               </a>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+        </>
+      )}
 
       {/* BODY */}
       {!authChecked ? (
@@ -819,27 +829,29 @@ export default function App() {
       </div>
 
       {/* FOOTER */}
-      <div id="footer">
-        <hr />
-        KanbanPro™ Team Edition &bull;{" "}
-        <a href="#home" onClick={(e) => e.preventDefault()}>
-          Home
-        </a>{" "}
-        |{" "}
-        <a href="#help" onClick={(e) => e.preventDefault()}>
-          Help
-        </a>{" "}
-        |{" "}
-        <a href="#contact" onClick={(e) => e.preventDefault()}>
-          Contact
-        </a>{" "}
-        |{" "}
-        <a href="#privacy" onClick={(e) => e.preventDefault()}>
-          Privacy Policy
-        </a>
-        <br />
-        Best viewed in Internet Explorer 6.0 at 1024x768 resolution
-      </div>
+      {user && (
+        <div id="footer">
+          <hr />
+          KanbanPro™ Team Edition &bull;{" "}
+          <a href="#home" onClick={(e) => e.preventDefault()}>
+            Home
+          </a>{" "}
+          |{" "}
+          <a href="#help" onClick={(e) => e.preventDefault()}>
+            Help
+          </a>{" "}
+          |{" "}
+          <a href="#contact" onClick={(e) => e.preventDefault()}>
+            Contact
+          </a>{" "}
+          |{" "}
+          <a href="#privacy" onClick={(e) => e.preventDefault()}>
+            Privacy Policy
+          </a>
+          <br />
+          Best viewed in Internet Explorer 6.0 at 1024x768 resolution
+        </div>
+      )}
     </>
   );
 }

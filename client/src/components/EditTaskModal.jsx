@@ -12,6 +12,7 @@ export default function EditTaskModal({
 }) {
   const [title, setTitle] = useState(task.title);
   const [columnId, setColumnId] = useState(task.column_id || "");
+  const [priority, setPriority] = useState(task.priority != null ? String(task.priority) : "");
   const [assignedTo, setAssignedTo] = useState(task.assigned_to ? String(task.assigned_to.id) : "");
   const [selectedTags, setSelectedTags] = useState(task.tags || []);
   const [saving, setSaving] = useState(false);
@@ -37,6 +38,7 @@ export default function EditTaskModal({
       await onSave(task.id, {
         title: trimmed,
         column_id: columnId,
+        priority: priority ? Number(priority) : null,
         assigned_to: assignedTo ? Number(assignedTo) : null,
         tags: selectedTags
       });
@@ -139,6 +141,20 @@ export default function EditTaskModal({
                     </option>
                   ))}
                 </select>
+              </div>
+              <div style={{ width: 115 }}>
+                <label style={{ display: "block", fontWeight: "bold", fontSize: 12, marginBottom: 2 }}>
+                  Priority (1 = top):
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  className="retro-input"
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value)}
+                  placeholder="None"
+                />
               </div>
               <div style={{ flex: 1 }}>
                 <label style={{ display: "block", fontWeight: "bold", fontSize: 12, marginBottom: 2 }}>

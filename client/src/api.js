@@ -73,10 +73,15 @@ export const api = {
     }),
   takeTask: (id) =>
     request(`/api/tasks/${id}/take`, { method: "POST" }),
-  moveTask: (id, targetColumnId) =>
+  moveTask: (id, targetColumnId, targetPosition = null) =>
     request(`/api/tasks/${id}/move`, {
       method: "PATCH",
-      body: JSON.stringify({ target_column_id: targetColumnId })
+      body: JSON.stringify({
+        target_column_id: targetColumnId,
+        ...(targetPosition !== null && targetPosition !== undefined
+          ? { target_position: targetPosition }
+          : {})
+      })
     }),
   deleteTask: (id) =>
     request(`/api/tasks/${id}`, { method: "DELETE" }),

@@ -361,6 +361,13 @@ body {
     border: 1px dashed #999900;
 }
 
+.drop-indicator {
+    height: 3px;
+    background: #0033cc;
+    margin: 2px 0 4px 0;
+    border-radius: 1px;
+}
+
 .col-footer {
     padding: 4px 6px;
     border-top: 1px solid #cccccc;
@@ -448,6 +455,33 @@ body {
     border: 1px solid #999999;
     font-weight: bold;
     text-transform: uppercase;
+}
+
+.priority-badge {
+    font-size: 11px;
+    padding: 1px 4px;
+    border: 1px solid #666666;
+    font-weight: bold;
+    background: #eef4ff;
+    color: #1a3a6c;
+}
+
+.priority-badge.priority-1 {
+    background: #ffdddd;
+    border-color: #cc0000;
+    color: #990000;
+}
+
+.priority-badge.priority-2 {
+    background: #ffeedd;
+    border-color: #cc6600;
+    color: #883300;
+}
+
+.priority-badge.priority-3 {
+    background: #ffffcc;
+    border-color: #999900;
+    color: #555500;
 }
 
 .task-user-row {
@@ -761,12 +795,21 @@ body {
 }
 
 .login-wrap {
-    min-height: calc(100vh - 110px);
+    min-height: 100vh;
     display: flex;
     justify-content: center;
     align-items: center;
     padding: 20px;
-    background: #cccccc;
+    background-color: #002b88;
+    background-image: url("../assets/login-bg.jpg");
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+}
+
+.login-box {
+    width: 333px;
+    max-width: 94vw;
 }
 
 .error-box {
@@ -780,6 +823,11 @@ body {
 
 /* ---- MOBILE RESPONSIVENESS ---- */
 @media (max-width: 768px) {
+    .login-wrap {
+        justify-content: center;
+        padding: 20px;
+    }
+
     #site-banner {
         flex-direction: column;
         text-align: center;

@@ -67,8 +67,16 @@ export default function TaskCard({
 
       <div className="task-title">{task.title}</div>
 
-      {(task.tags?.length > 0 || subtasks.length > 0) && (
+      {(task.priority != null || task.tags?.length > 0 || subtasks.length > 0) && (
         <div className="task-meta">
+          {task.priority != null && (
+            <span
+              className={`priority-badge priority-${Math.min(task.priority, 4)}`}
+              title={`Priority ${task.priority} (1 = highest)`}
+            >
+              P{task.priority}
+            </span>
+          )}
           {(task.tags || []).map((tagName) => {
             const color = tagMap.get(tagName) || "#ffff99";
             return (

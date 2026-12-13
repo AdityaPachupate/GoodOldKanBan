@@ -29,6 +29,7 @@ export async function initDatabase() {
 
   // Idempotent migrations for existing databases
   await pool.query(`
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS priority INT;
     ALTER TABLE task_activity ADD COLUMN IF NOT EXISTS task_title TEXT NOT NULL DEFAULT '';
     ALTER TABLE task_activity ADD COLUMN IF NOT EXISTS from_column_name TEXT;
     ALTER TABLE task_activity ADD COLUMN IF NOT EXISTS to_column_name TEXT;
