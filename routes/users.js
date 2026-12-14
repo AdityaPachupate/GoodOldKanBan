@@ -135,6 +135,22 @@ router.patch("/:id", requireAdmin, async (req, res) => {
       values
     );
 
+    // If a user was deactivated, remove any notes that all remaining active users have read.
+    if (req.body?.is_active !== undefined && !Boolean(req.body.is_active)) {
+      await query(
+        `DELETE FROM board_notes n
+         WHERE EXISTS (SELECT 1 FROM users u WHERE u.is_active = true)
+           AND NOT EXISTS (
+             SELECT 1 FROM users u
+             WHERE u.is_active = true
+               AND NOT EXISTS (
+                 SELECT 1 FROM board_note_reads r
+                 WHERE r.note_id = n.id AND r.user_id = u.id
+               )
+           )`
+      );
+    }
+
     res.json({ user: rows[0] });
   } catch (err) {
     console.error("Update user error:", err);

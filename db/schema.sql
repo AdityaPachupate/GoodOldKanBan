@@ -92,3 +92,10 @@ CREATE TABLE IF NOT EXISTS board_notes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_board_notes_created_at ON board_notes (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS board_note_reads (
+  note_id TEXT NOT NULL REFERENCES board_notes(id) ON DELETE CASCADE,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (note_id, user_id)
+);

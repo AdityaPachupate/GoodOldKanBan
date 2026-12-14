@@ -405,6 +405,43 @@ body {
     word-break: break-word;
 }
 
+.note-card-read-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px dotted #bbbbbb;
+    font-size: 11px;
+}
+
+.note-read-btn {
+    background: #ffffff;
+    border: 1px solid #336699;
+    color: #003366;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 1px 6px;
+    cursor: pointer;
+}
+
+.note-read-btn:hover {
+    background: #336699;
+    color: #ffffff;
+}
+
+.note-read-done {
+    color: #006600;
+    font-weight: bold;
+    font-size: 10px;
+}
+
+.note-read-count {
+    font-size: 10px;
+    color: #555555;
+}
+
 .note-card-footer {
     display: flex;
     justify-content: space-between;

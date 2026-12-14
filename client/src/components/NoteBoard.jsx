@@ -44,7 +44,14 @@ function formatNoteTime(iso) {
   }
 }
 
-export default function NoteBoard({ notes = [], currentUser, onPinNote, onUnpinNote }) {
+export default function NoteBoard({
+  notes = [],
+  users = [],
+  currentUser,
+  onPinNote,
+  onUnpinNote,
+  onMarkNoteRead
+}) {
   const [showForm, setShowForm] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [tag, setTag] = useState("information");
@@ -220,6 +227,14 @@ export default function NoteBoard({ notes = [], currentUser, onPinNote, onUnpinN
               const canDelete =
                 currentUser?.role === "admin" ||
                 (note.created_by && note.created_by.id === currentUser?.id);
+              const readBy = Array.isArray(note.read_by) ? note.read_by : [];
+              const hasRead = readBy.some((u) => u.id === currentUser?.id);
+              const totalUsers = users.length;
+              const readNames = readBy.map((u) => `@${u.username}`).join(", ");
+              const readTooltip =
+                readBy.length > 0
+                  ? `Read by: ${readNames}. Automatically removed when everyone marks it as read.`
+                  : "Automatically removed when everyone marks it as read.";
 
               return (
                 <div
@@ -253,6 +268,23 @@ export default function NoteBoard({ notes = [], currentUser, onPinNote, onUnpinN
                     )}
                   </div>
                   <div className="note-card-body">{note.content}</div>
+                  <div className="note-card-read-row" title={readTooltip}>
+                    {hasRead ? (
+                      <span className="note-read-done">✓ Read</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="note-read-btn"
+                        onClick={() => onMarkNoteRead && onMarkNoteRead(note.id)}
+                      >
+                        ✓ Mark as Read
+                      </button>
+                    )}
+                    <span className="note-read-count">
+                      {readBy.length}
+                      {totalUsers > 0 ? `/${totalUsers}` : ""} read
+                    </span>
+                  </div>
                   <div className="note-card-footer">
                     {note.created_by ? (
                       <span

@@ -317,6 +317,20 @@ export default function App() {
     }
   }
 
+  async function handleMarkNoteRead(noteId) {
+    try {
+      const data = await api.markNoteRead(noteId);
+      await loadBoard(true);
+      if (data.removed) {
+        setStatusMsg("Note read by everyone — automatically removed.");
+      } else {
+        setStatusMsg("Marked note as read.");
+      }
+    } catch (err) {
+      showModal("Error", err.message);
+    }
+  }
+
   async function handleAddTag(e) {
     e.preventDefault();
     const trimmed = newTagName.trim();
@@ -708,9 +722,11 @@ export default function App() {
 
                 <NoteBoard
                   notes={board.notes || []}
+                  users={board.users || []}
                   currentUser={user}
                   onPinNote={handlePinNote}
                   onUnpinNote={handleUnpinNote}
+                  onMarkNoteRead={handleMarkNoteRead}
                 />
 
                 <div id="board-table-wrap">

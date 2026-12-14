@@ -122,6 +122,31 @@ async function formatTasksWithSubtasks(rows) {
   return rows.map((r) => formatTaskRow(r, subMap.get(r.id) || []));
 }
 
+async function fetchNoteReadsMap(noteIds, runner = { query }) {
+  const map = new Map();
+  if (!noteIds || noteIds.length === 0) return map;
+  const { rows } = await runner.query(
+    `SELECT
+       r.note_id,
+       u.id, u.username, u.display_name, u.badge_color
+     FROM board_note_reads r
+     JOIN users u ON u.id = r.user_id
+     WHERE r.note_id = ANY($1::text[]) AND u.is_active = true
+     ORDER BY r.read_at ASC`,
+    [noteIds]
+  );
+  for (const r of rows) {
+    if (!map.has(r.note_id)) map.set(r.note_id, []);
+    map.get(r.note_id).push({
+      id: r.id,
+      username: r.username,
+      display_name: r.display_name,
+      badge_color: r.badge_color
+    });
+  }
+  return map;
+}
+
 const TASK_SELECT_SQL = `
   SELECT
     t.id, t.column_id, t.title, t.position, t.priority, t.is_archived, t.archived_at,
@@ -190,12 +215,14 @@ router.get("/board", async (_req, res) => {
     ]);
 
     const tasks = await formatTasksWithSubtasks(taskRes.rows);
+    const noteReadsMap = await fetchNoteReadsMap(noteRes.rows.map((r) => r.id));
     const notes = noteRes.rows.map((r) => ({
       id: r.id,
       tag: r.tag,
       content: r.content,
       created_at: r.created_at,
-      created_by: mapUserSummary("cb", r)
+      created_by: mapUserSummary("cb", r),
+      read_by: noteReadsMap.get(r.id) || []
     }));
 
     res.json({
@@ -1096,12 +1123,72 @@ router.post("/notes", async (req, res) => {
         tag: r.tag,
         content: r.content,
         created_at: r.created_at,
-        created_by: mapUserSummary("cb", r)
+        created_by: mapUserSummary("cb", r),
+        read_by: []
       }
     });
   } catch (err) {
     console.error("Create note error:", err);
     res.status(500).json({ error: "Failed to pin note." });
+  }
+});
+
+router.post("/notes/:id/read", async (req, res) => {
+  const client = await getPool().connect();
+  try {
+    const noteId = req.params.id;
+    await client.query("BEGIN");
+
+    const { rows: noteRows } = await client.query(
+      "SELECT id, tag, content FROM board_notes WHERE id = $1",
+      [noteId]
+    );
+    if (noteRows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Note not found." });
+    }
+    const note = noteRows[0];
+
+    await client.query(
+      `INSERT INTO board_note_reads (note_id, user_id)
+       VALUES ($1, $2)
+       ON CONFLICT (note_id, user_id) DO NOTHING`,
+      [noteId, req.user.id]
+    );
+
+    const { rows: unreadRows } = await client.query(
+      `SELECT COUNT(*)::int AS unread_count
+       FROM users u
+       WHERE u.is_active = true
+         AND NOT EXISTS (
+           SELECT 1 FROM board_note_reads r
+           WHERE r.note_id = $1 AND r.user_id = u.id
+         )`,
+      [noteId]
+    );
+
+    const unreadCount = unreadRows[0]?.unread_count ?? 0;
+    if (unreadCount === 0) {
+      await client.query("DELETE FROM board_notes WHERE id = $1", [noteId]);
+      await logActivity(client, {
+        taskTitle: note.content.slice(0, 80),
+        userId: req.user.id,
+        action: "note_auto_removed",
+        details: `[${note.tag}] ${note.content} (read by everyone)`
+      });
+      await client.query("COMMIT");
+      return res.json({ ok: true, removed: true });
+    }
+
+    const noteReadsMap = await fetchNoteReadsMap([noteId], client);
+    await client.query("COMMIT");
+    res.json({ ok: true, removed: false, read_by: noteReadsMap.get(noteId) || [] });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Mark note read error:", err);
+    res.status(500).json({ error: "Failed to mark note as read." });
+  } finally {
+    client.release();
   }
 });
 

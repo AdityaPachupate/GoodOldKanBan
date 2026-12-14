@@ -138,6 +138,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     }),
+  markNoteRead: (id) =>
+    request(`/api/notes/${id}/read`, { method: "POST" }),
   deleteNote: (id) =>
     request(`/api/notes/${id}`, { method: "DELETE" })
 };
