@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 
 export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, showModal }) {
+  const isAdmin = currentUser?.role === "admin";
   const [users, setUsers] = useState([]);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -84,13 +85,16 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
   return (
     <div className="retro-panel-wrap">
       <div className="retro-panel" style={{ maxWidth: 820 }}>
-        <h2>👥 Team Access &amp; User Provisioning</h2>
+        <h2>{isAdmin ? "👥 Team Access & User Provisioning" : "👥 Team Members"}</h2>
         <p style={{ fontSize: 13, color: "#555", marginBottom: 14 }}>
-          Create login IDs and passwords for your teammates. Only active accounts can sign in.
+          {isAdmin
+            ? "Create login IDs and passwords for your teammates. Only active accounts can sign in."
+            : "View all teammates on this board and their current status."}
         </p>
 
-        <form
-          onSubmit={handleCreate}
+        {isAdmin && (
+          <form
+            onSubmit={handleCreate}
           style={{
             background: "#f6f6f6",
             border: "1px solid #ccc",
@@ -160,6 +164,7 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
             {submitting ? "Creating..." : "Create Account"}
           </button>
         </form>
+        )}
 
         <div style={{ overflowX: "auto" }}>
           <table className="retro-table">
@@ -169,7 +174,7 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
               <th>Display Name</th>
               <th>Role</th>
               <th>Status</th>
-              <th>Actions</th>
+              {isAdmin && <th>Actions</th>}
             </tr>
           </thead>
           <tbody>
@@ -190,29 +195,31 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
                     {u.is_active ? "Active" : "Disabled"}
                   </strong>
                 </td>
-                <td style={{ display: "flex", gap: 4 }}>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ fontSize: 11 }}
-                    onClick={() => {
-                      setResetTarget(u);
-                      setResetPassword("");
-                    }}
-                  >
-                    Reset Pass
-                  </button>
-                  {u.id !== currentUser.id && (
+                {isAdmin && (
+                  <td style={{ display: "flex", gap: 4 }}>
                     <button
                       type="button"
-                      className={`btn ${u.is_active ? "btn-red" : "btn-green"}`}
+                      className="btn"
                       style={{ fontSize: 11 }}
-                      onClick={() => toggleActive(u)}
+                      onClick={() => {
+                        setResetTarget(u);
+                        setResetPassword("");
+                      }}
                     >
-                      {u.is_active ? "Disable" : "Enable"}
+                      Reset Pass
                     </button>
-                  )}
-                </td>
+                    {u.id !== currentUser.id && (
+                      <button
+                        type="button"
+                        className={`btn ${u.is_active ? "btn-red" : "btn-green"}`}
+                        style={{ fontSize: 11 }}
+                        onClick={() => toggleActive(u)}
+                      >
+                        {u.is_active ? "Disable" : "Enable"}
+                      </button>
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -220,7 +227,7 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
         </div>
       </div>
 
-      {resetTarget && (
+      {isAdmin && resetTarget && (
         <div className="modal-overlay">
           <div className="modal-box">
             <div className="modal-title-bar">

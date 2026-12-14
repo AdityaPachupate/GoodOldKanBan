@@ -428,18 +428,16 @@ export default function App() {
             >
               Settings
             </a>
-            {user.role === "admin" && (
-              <a
-                className={`nav-tab${activeTab === "team" ? " active" : ""}`}
-                href="#team"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setActiveTab("team");
-                }}
-              >
-                Team
-              </a>
-            )}
+            <a
+              className={`nav-tab${activeTab === "team" ? " active" : ""}`}
+              href="#team"
+              onClick={(e) => {
+                e.preventDefault();
+                setActiveTab("team");
+              }}
+            >
+              Team
+            </a>
             <a
               className={`nav-tab${activeTab === "version" ? " active" : ""}`}
               href="#version"
@@ -799,7 +797,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === "team" && user.role === "admin" && (
+            {activeTab === "team" && (
               <TeamAdminView
                 currentUser={user}
                 onUsersChanged={() => loadBoard(true)}
