@@ -220,6 +220,205 @@ body {
     align-items: center;
 }
 
+/* ---- TEAM NOTE BOARD ---- */
+#note-board {
+    background: #eeeeee;
+    border: 2px ridge #aaaaaa;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+}
+
+#note-board-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#note-board-title-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+#note-board-title {
+    font-size: 13px;
+    font-weight: bold;
+    color: #003366;
+    font-family: Georgia, serif;
+}
+
+#note-filter-pills {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+#note-summary-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #ffffff;
+    border: 1px solid #aaaaaa;
+    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: bold;
+    color: #222222;
+}
+
+.note-summary-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.note-color-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.note-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: #dddddd;
+    border: 1px solid #999999;
+    padding: 1px 6px;
+    font-size: 11px;
+    cursor: pointer;
+    color: #222222;
+}
+
+.note-filter-btn.active {
+    background: #003366;
+    color: #ffffff;
+    border-color: #003366;
+    font-weight: bold;
+}
+
+#note-board-actions {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+}
+
+#note-compose-form {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed #aaaaaa;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#note-tag-selector {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.note-tag-option {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border: 1px solid #888888;
+    font-size: 11px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+#note-compose-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+#note-compose-row .retro-input {
+    flex: 1;
+}
+
+#note-board-list {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed #aaaaaa;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+#note-board-empty {
+    font-size: 12px;
+    color: #555555;
+    font-style: italic;
+}
+
+.note-card {
+    flex: 1 1 220px;
+    max-width: 320px;
+    border: 2px solid #336699;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.12);
+}
+
+.note-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+}
+
+.note-tag-pill {
+    font-size: 10px;
+    font-weight: bold;
+    padding: 1px 5px;
+    border: 1px solid #888888;
+    letter-spacing: 0.3px;
+}
+
+.note-unpin-btn {
+    background: none;
+    border: none;
+    color: #990000;
+    font-weight: bold;
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0 2px;
+}
+
+.note-unpin-btn:hover {
+    text-decoration: underline;
+}
+
+.note-card-body {
+    font-size: 12px;
+    color: #111111;
+    line-height: 1.35;
+    word-break: break-word;
+}
+
+.note-card-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 2px;
+    font-size: 10px;
+    color: #555555;
+}
+
+.note-time {
+    font-size: 10px;
+    color: #555555;
+}
+
 /* ---- BUTTONS ---- */
 .btn {
     background: #dddddd;

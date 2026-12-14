@@ -81,3 +81,14 @@ CREATE TABLE IF NOT EXISTS task_activity (
 );
 
 CREATE INDEX IF NOT EXISTS idx_task_activity_created_at ON task_activity (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS board_notes (
+  id TEXT PRIMARY KEY,
+  board_id INT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL DEFAULT 'information' CHECK (tag IN ('warning', 'alert', 'information')),
+  content TEXT NOT NULL,
+  created_by INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_board_notes_created_at ON board_notes (created_at DESC);

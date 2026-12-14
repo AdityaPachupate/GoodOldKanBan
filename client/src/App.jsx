@@ -10,6 +10,7 @@ import ArchiveView from "./components/ArchiveView";
 import SettingsView from "./components/SettingsView";
 import VersionView from "./components/VersionView";
 import TipsView from "./components/TipsView";
+import NoteBoard from "./components/NoteBoard";
 
 function formatNow() {
   const now = new Date();
@@ -38,7 +39,8 @@ export default function App() {
     columns: [],
     tasks: [],
     tags: [],
-    users: []
+    users: [],
+    notes: []
   });
 
   // Inline UI state
@@ -288,6 +290,28 @@ export default function App() {
         const targetCol = board.columns.find((c) => c.id === targetColId);
         setStatusMsg(`Task moved to "${targetCol ? targetCol.name : "column"}".`);
       }
+    } catch (err) {
+      showModal("Error", err.message);
+    }
+  }
+
+  async function handlePinNote({ tag, content }) {
+    try {
+      await api.createNote({ tag, content });
+      await loadBoard(true);
+      setStatusMsg(`Pinned ${tag} note for the team.`);
+      return true;
+    } catch (err) {
+      showModal("Error", err.message);
+      return false;
+    }
+  }
+
+  async function handleUnpinNote(noteId) {
+    try {
+      await api.deleteNote(noteId);
+      await loadBoard(true);
+      setStatusMsg("Note unpinned.");
     } catch (err) {
       showModal("Error", err.message);
     }
@@ -681,6 +705,13 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                <NoteBoard
+                  notes={board.notes || []}
+                  currentUser={user}
+                  onPinNote={handlePinNote}
+                  onUnpinNote={handleUnpinNote}
+                />
 
                 <div id="board-table-wrap">
                   <table id="board-table">

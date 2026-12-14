@@ -148,7 +148,7 @@ router.get("/board", async (_req, res) => {
   try {
     const board = await getBoard();
 
-    const [colRes, taskRes, tagRes, userRes] = await Promise.all([
+    const [colRes, taskRes, tagRes, userRes, noteRes] = await Promise.all([
       query(
         `SELECT id, name, position, is_wip_tracked, is_done_col
          FROM columns
@@ -175,10 +175,28 @@ router.get("/board", async (_req, res) => {
          FROM users
          WHERE is_active = true
          ORDER BY display_name ASC`
+      ),
+      query(
+        `SELECT
+           n.id, n.tag, n.content, n.created_at,
+           u.id AS cb_id, u.username AS cb_username,
+           u.display_name AS cb_display_name, u.badge_color AS cb_badge_color
+         FROM board_notes n
+         LEFT JOIN users u ON u.id = n.created_by
+         WHERE n.board_id = $1
+         ORDER BY n.created_at DESC`,
+        [board.id]
       )
     ]);
 
     const tasks = await formatTasksWithSubtasks(taskRes.rows);
+    const notes = noteRes.rows.map((r) => ({
+      id: r.id,
+      tag: r.tag,
+      content: r.content,
+      created_at: r.created_at,
+      created_by: mapUserSummary("cb", r)
+    }));
 
     res.json({
       settings: {
@@ -188,7 +206,8 @@ router.get("/board", async (_req, res) => {
       columns: colRes.rows,
       tasks,
       tags: tagRes.rows,
-      users: userRes.rows
+      users: userRes.rows,
+      notes
     });
   } catch (err) {
     console.error("Get board error:", err);
@@ -1018,6 +1037,105 @@ router.patch("/settings", async (req, res) => {
   } catch (err) {
     console.error("Update settings error:", err);
     res.status(500).json({ error: "Failed to update settings." });
+  }
+});
+
+// ============================================================
+//  TEAM NOTE BOARD (PINNED NOTES)
+// ============================================================
+const VALID_NOTE_TAGS = new Set(["warning", "alert", "information"]);
+
+router.post("/notes", async (req, res) => {
+  try {
+    const content = String(req.body?.content || "").trim();
+    const rawTag = String(req.body?.tag || "information").trim().toLowerCase();
+    const tag = VALID_NOTE_TAGS.has(rawTag) ? rawTag : null;
+
+    if (!content) {
+      return res.status(400).json({ error: "Note text is required." });
+    }
+    if (!tag) {
+      return res.status(400).json({ error: "Note tag must be warning, alert, or information." });
+    }
+
+    const board = await getBoard();
+    const noteId = genId("note");
+    const clipped = content.slice(0, 280);
+
+    await query(
+      `INSERT INTO board_notes (id, board_id, tag, content, created_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [noteId, board.id, tag, clipped, req.user.id]
+    );
+
+    await logActivity(
+      { query },
+      {
+        taskTitle: clipped.slice(0, 80),
+        userId: req.user.id,
+        action: "note_pinned",
+        details: `[${tag}] ${clipped}`
+      }
+    );
+
+    const { rows } = await query(
+      `SELECT
+         n.id, n.tag, n.content, n.created_at,
+         u.id AS cb_id, u.username AS cb_username,
+         u.display_name AS cb_display_name, u.badge_color AS cb_badge_color
+       FROM board_notes n
+       LEFT JOIN users u ON u.id = n.created_by
+       WHERE n.id = $1`,
+      [noteId]
+    );
+
+    const r = rows[0];
+    res.status(201).json({
+      note: {
+        id: r.id,
+        tag: r.tag,
+        content: r.content,
+        created_at: r.created_at,
+        created_by: mapUserSummary("cb", r)
+      }
+    });
+  } catch (err) {
+    console.error("Create note error:", err);
+    res.status(500).json({ error: "Failed to pin note." });
+  }
+});
+
+router.delete("/notes/:id", async (req, res) => {
+  try {
+    const noteId = req.params.id;
+    const { rows } = await query(
+      "SELECT id, tag, content, created_by FROM board_notes WHERE id = $1",
+      [noteId]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: "Note not found." });
+    }
+
+    const note = rows[0];
+    if (note.created_by !== req.user.id && req.user.role !== "admin") {
+      return res.status(403).json({ error: "Only the note author or an admin can unpin this note." });
+    }
+
+    await query("DELETE FROM board_notes WHERE id = $1", [noteId]);
+    await logActivity(
+      { query },
+      {
+        taskTitle: note.content.slice(0, 80),
+        userId: req.user.id,
+        action: "note_unpinned",
+        details: `[${note.tag}] ${note.content}`
+      }
+    );
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("Delete note error:", err);
+    res.status(500).json({ error: "Failed to unpin note." });
   }
 });
 

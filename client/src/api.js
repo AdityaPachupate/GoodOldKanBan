@@ -130,5 +130,14 @@ export const api = {
     request("/api/settings", {
       method: "PATCH",
       body: JSON.stringify({ boardTitle, wipLimit })
-    })
+    }),
+
+  // Team Note Board
+  createNote: (payload) =>
+    request("/api/notes", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  deleteNote: (id) =>
+    request(`/api/notes/${id}`, { method: "DELETE" })
 };
