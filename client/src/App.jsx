@@ -182,36 +182,36 @@ export default function App() {
     try {
       await api.updateTask(taskId, payload);
       await loadBoard(true);
-      setStatusMsg(`Task updated.`);
+      setStatusMsg(
+        payload.is_completed ? "Ticket marked as completed and archived." : "Task updated."
+      );
     } catch (err) {
       showModal("Error", err.message);
       throw err;
     }
   }
 
-  function handleTakeTask(task) {
-    const doTake = async () => {
-      try {
-        await api.takeTask(task.id);
-        await loadBoard(true);
-        setStatusMsg("Task assigned to you.");
-      } catch (err) {
-        showModal("Error", err.message);
-      }
-    };
-
-    if (task.assigned_to && task.assigned_to.id !== user.id) {
-      showModal(
-        "Re-assign Ticket",
-        `This ticket is currently taken by @${task.assigned_to.username}. Take it over?`,
-        doTake,
-        null,
-        true
-      );
-      return;
+  async function handleTakeTask(task) {
+    try {
+      await api.takeTask(task.id);
+      await loadBoard(true);
+      setStatusMsg("Assigned to ticket.");
+    } catch (err) {
+      showModal("Error", err.message);
     }
+  }
 
-    doTake();
+  async function handleToggleCompleteTask(task) {
+    try {
+      const nextCompleted = !task.is_completed;
+      await api.completeTask(task.id, nextCompleted);
+      await loadBoard(true);
+      setStatusMsg(
+        nextCompleted ? "Ticket marked as completed and archived." : "Ticket reopened."
+      );
+    } catch (err) {
+      showModal("Error", err.message);
+    }
   }
 
   async function handleToggleSubtask(_taskId, subtaskId, isDone) {
@@ -756,6 +756,7 @@ export default function App() {
                               onDeleteColumn={handleDeleteColumn}
                               onAddTask={handleAddTask}
                               onTakeTask={handleTakeTask}
+                              onToggleCompleteTask={handleToggleCompleteTask}
                               onEditTask={(t) => setEditingTask(t)}
                               onDeleteTask={handleDeleteTask}
                               onToggleSubtask={handleToggleSubtask}

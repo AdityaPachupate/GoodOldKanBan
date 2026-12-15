@@ -8,15 +8,23 @@ export default function TaskCard({
   onDragStart,
   onDragEnd,
   onTake,
+  onToggleComplete,
   onEdit,
   onDelete,
   onToggleSubtask
 }) {
   const [showSubtasks, setShowSubtasks] = useState(false);
   const [togglingId, setTogglingId] = useState(null);
+  const [togglingComplete, setTogglingComplete] = useState(false);
 
   const tagMap = new Map(tags.map((t) => [t.name, t.color]));
-  const isAssignedToMe = task.assigned_to && currentUser && task.assigned_to.id === currentUser.id;
+  const assignees =
+    Array.isArray(task.assignees) && task.assignees.length > 0
+      ? task.assignees
+      : task.assigned_to
+        ? [task.assigned_to]
+        : [];
+  const isAssignedToMe = Boolean(currentUser && assignees.some((u) => u.id === currentUser.id));
   const subtasks = task.subtasks || [];
   const doneCount = subtasks.filter((s) => s.is_done).length;
   const allDone = subtasks.length > 0 && doneCount === subtasks.length;
@@ -31,9 +39,19 @@ export default function TaskCard({
     }
   }
 
+  async function handleToggleComplete() {
+    if (togglingComplete || !onToggleComplete) return;
+    setTogglingComplete(true);
+    try {
+      await onToggleComplete(task);
+    } finally {
+      setTogglingComplete(false);
+    }
+  }
+
   return (
     <div
-      className={`task-card${isDragging ? " dragging" : ""}`}
+      className={`task-card${task.is_completed ? " completed" : ""}${isDragging ? " dragging" : ""}`}
       draggable={!showSubtasks}
       onDragStart={(e) => {
         if (showSubtasks) {
@@ -47,6 +65,15 @@ export default function TaskCard({
       onDragEnd={onDragEnd}
     >
       <div className="task-card-actions">
+        <button
+          type="button"
+          className={`task-complete-link${task.is_completed ? " is-done" : ""}`}
+          onClick={handleToggleComplete}
+          disabled={togglingComplete}
+          title={task.is_completed ? "Reopen ticket" : "Mark ticket as completed"}
+        >
+          {task.is_completed ? "[undo]" : "[✓]"}
+        </button>
         <button
           type="button"
           className="task-edit-link"
@@ -67,8 +94,20 @@ export default function TaskCard({
 
       <div className="task-title">{task.title}</div>
 
-      {(task.priority != null || task.tags?.length > 0 || subtasks.length > 0) && (
+      {(task.is_completed || task.priority != null || task.tags?.length > 0 || subtasks.length > 0) && (
         <div className="task-meta">
+          {task.is_completed && (
+            <span
+              className="completed-badge"
+              title={
+                task.completed_at
+                  ? `Completed on ${new Date(task.completed_at).toLocaleString("en-US")}`
+                  : "Completed"
+              }
+            >
+              ✓ COMPLETED
+            </span>
+          )}
           {task.priority != null && (
             <span
               className={`priority-badge priority-${Math.min(task.priority, 4)}`}
@@ -140,31 +179,32 @@ export default function TaskCard({
       )}
 
       <div className="task-user-row">
-        {task.assigned_to ? (
-          <span
-            className="user-badge"
-            style={{ backgroundColor: task.assigned_to.badge_color || "#cce0ff" }}
-            title={`Taken by ${task.assigned_to.display_name} (@${task.assigned_to.username})`}
-          >
-            👤 @{task.assigned_to.username}
-          </span>
-        ) : (
-          <span style={{ color: "#888", fontStyle: "italic" }}>Unassigned</span>
-        )}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 3, alignItems: "center", flex: 1 }}>
+          {assignees.length > 0 ? (
+            assignees.map((assignee) => (
+              <span
+                key={assignee.id}
+                className="user-badge"
+                style={{ backgroundColor: assignee.badge_color || "#cce0ff" }}
+                title={`Assigned to ${assignee.display_name} (@${assignee.username})`}
+              >
+                👤 @{assignee.username}
+              </span>
+            ))
+          ) : (
+            <span style={{ color: "#888", fontStyle: "italic" }}>Unassigned</span>
+          )}
+        </div>
 
         {!isAssignedToMe && (
           <button
             type="button"
             className="btn btn-blue"
-            style={{ fontSize: 10, padding: "1px 5px" }}
+            style={{ fontSize: 10, padding: "1px 5px", flexShrink: 0 }}
             onClick={() => onTake(task)}
-            title={
-              task.assigned_to
-                ? `Take over from @${task.assigned_to.username}`
-                : "Assign this task to yourself"
-            }
+            title="Assign this task to yourself"
           >
-            {task.assigned_to ? "Re-take" : "Take"}
+            Take
           </button>
         )}
       </div>
@@ -172,6 +212,7 @@ export default function TaskCard({
       <div className="task-attribution">
         {task.created_by ? `by @${task.created_by.username}` : "by [former user]"}
         {task.updated_by ? ` • edited @${task.updated_by.username}` : ""}
+        {task.is_completed && task.completed_by ? ` • done @${task.completed_by.username}` : ""}
       </div>
     </div>
   );

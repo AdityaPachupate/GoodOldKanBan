@@ -103,6 +103,11 @@ export default function ArchiveView({ currentUser, tags, onRestored, showModal, 
                 {archive.map((task) => (
                   <tr key={task.id}>
                     <td>
+                      {task.is_completed && (
+                        <span className="completed-badge" style={{ marginRight: 6 }}>
+                          ✓
+                        </span>
+                      )}
                       {task.title}
                       {task.subtasks && task.subtasks.length > 0 && (
                         <span
@@ -132,7 +137,11 @@ export default function ArchiveView({ currentUser, tags, onRestored, showModal, 
                       ))}
                     </td>
                     <td style={{ fontSize: 11, color: "#444" }}>
-                      {task.assigned_to ? `Taken: @${task.assigned_to.username}` : "Unassigned"}
+                      {task.assignees && task.assignees.length > 0
+                        ? `Taken: ${task.assignees.map((u) => `@${u.username}`).join(", ")}`
+                        : task.assigned_to
+                          ? `Taken: @${task.assigned_to.username}`
+                          : "Unassigned"}
                       <br />
                       {task.created_by ? `By: @${task.created_by.username}` : ""}
                     </td>

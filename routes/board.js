@@ -18,6 +18,37 @@ async function getBoard() {
   return rows[0];
 }
 
+async function syncTaskAssignees(client, taskId, userIds) {
+  await client.query("DELETE FROM task_assignees WHERE task_id = $1", [taskId]);
+  if (!Array.isArray(userIds) || userIds.length === 0) return;
+  for (const uid of userIds) {
+    await client.query(
+      "INSERT INTO task_assignees (task_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      [taskId, uid]
+    );
+  }
+}
+
+function parseAssigneeIds(body) {
+  if (Array.isArray(body?.assignee_ids)) {
+    const unique = [];
+    const seen = new Set();
+    for (const raw of body.assignee_ids) {
+      const num = Number(raw);
+      if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+        seen.add(num);
+        unique.push(num);
+      }
+    }
+    return unique;
+  }
+  if (body?.assigned_to !== undefined) {
+    const num = body.assigned_to ? Number(body.assigned_to) : null;
+    return Number.isInteger(num) && num > 0 ? [num] : [];
+  }
+  return undefined;
+}
+
 async function syncTaskTags(client, boardId, taskId, tagNames) {
   await client.query("DELETE FROM task_tags WHERE task_id = $1", [taskId]);
   if (!Array.isArray(tagNames) || tagNames.length === 0) return;
@@ -54,21 +85,27 @@ function parsePriority(raw) {
   return num;
 }
 
-function formatTaskRow(row, subtasks = []) {
+function formatTaskRow(row, subtasks = [], assignees = []) {
+  const primaryAssignee = assignees[0] || mapUserSummary("ab", row);
+  const normalizedAssignees = assignees.length > 0 ? assignees : (primaryAssignee ? [primaryAssignee] : []);
   return {
     id: row.id,
     column_id: row.column_id,
     title: row.title,
     position: row.position,
     priority: row.priority ?? null,
+    is_completed: Boolean(row.is_completed),
+    completed_at: row.completed_at || null,
+    completed_by: mapUserSummary("compb", row),
     is_archived: row.is_archived,
     archived_at: row.archived_at,
     created_at: row.created_at,
     updated_at: row.updated_at,
     tags: Array.isArray(row.tags) ? row.tags.filter(Boolean) : [],
     subtasks,
+    assignees: normalizedAssignees,
     created_by: mapUserSummary("cb", row),
-    assigned_to: mapUserSummary("ab", row),
+    assigned_to: primaryAssignee,
     updated_by: mapUserSummary("ub", row)
   };
 }
@@ -116,10 +153,38 @@ async function fetchSubtasksMap(taskIds) {
   return map;
 }
 
+async function fetchAssigneesMap(taskIds) {
+  const map = new Map();
+  if (!taskIds || taskIds.length === 0) return map;
+  const { rows } = await query(
+    `SELECT
+       ta.task_id,
+       u.id, u.username, u.display_name, u.badge_color
+     FROM task_assignees ta
+     JOIN users u ON u.id = ta.user_id
+     WHERE ta.task_id = ANY($1::text[])
+     ORDER BY ta.assigned_at ASC, u.display_name ASC`,
+    [taskIds]
+  );
+  for (const r of rows) {
+    if (!map.has(r.task_id)) map.set(r.task_id, []);
+    map.get(r.task_id).push({
+      id: r.id,
+      username: r.username,
+      display_name: r.display_name,
+      badge_color: r.badge_color
+    });
+  }
+  return map;
+}
+
 async function formatTasksWithSubtasks(rows) {
   const taskIds = rows.map((r) => r.id);
-  const subMap = await fetchSubtasksMap(taskIds);
-  return rows.map((r) => formatTaskRow(r, subMap.get(r.id) || []));
+  const [subMap, assigneeMap] = await Promise.all([
+    fetchSubtasksMap(taskIds),
+    fetchAssigneesMap(taskIds)
+  ]);
+  return rows.map((r) => formatTaskRow(r, subMap.get(r.id) || [], assigneeMap.get(r.id) || []));
 }
 
 async function fetchNoteReadsMap(noteIds, runner = { query }) {
@@ -149,11 +214,12 @@ async function fetchNoteReadsMap(noteIds, runner = { query }) {
 
 const TASK_SELECT_SQL = `
   SELECT
-    t.id, t.column_id, t.title, t.position, t.priority, t.is_archived, t.archived_at,
+    t.id, t.column_id, t.title, t.position, t.priority, t.is_completed, t.completed_at, t.is_archived, t.archived_at,
     t.created_at, t.updated_at,
     cb.id AS cb_id, cb.username AS cb_username, cb.display_name AS cb_display_name, cb.badge_color AS cb_badge_color,
     ab.id AS ab_id, ab.username AS ab_username, ab.display_name AS ab_display_name, ab.badge_color AS ab_badge_color,
     ub.id AS ub_id, ub.username AS ub_username, ub.display_name AS ub_display_name, ub.badge_color AS ub_badge_color,
+    compb.id AS compb_id, compb.username AS compb_username, compb.display_name AS compb_display_name, compb.badge_color AS compb_badge_color,
     COALESCE(
       ARRAY_AGG(tg.name ORDER BY tg.id) FILTER (WHERE tg.name IS NOT NULL),
       '{}'::text[]
@@ -162,6 +228,7 @@ const TASK_SELECT_SQL = `
   LEFT JOIN users cb ON cb.id = t.created_by
   LEFT JOIN users ab ON ab.id = t.assigned_to
   LEFT JOIN users ub ON ub.id = t.updated_by
+  LEFT JOIN users compb ON compb.id = t.completed_by
   LEFT JOIN task_tags tt ON tt.task_id = t.id
   LEFT JOIN tags tg ON tg.id = tt.tag_id
 `;
@@ -184,7 +251,7 @@ router.get("/board", async (_req, res) => {
       query(
         `${TASK_SELECT_SQL}
          WHERE t.board_id = $1 AND t.is_archived = false
-         GROUP BY t.id, cb.id, ab.id, ub.id
+         GROUP BY t.id, cb.id, ab.id, ub.id, compb.id
          ORDER BY t.priority ASC NULLS LAST, t.position ASC, t.created_at ASC`,
         [board.id]
       ),
@@ -338,7 +405,8 @@ router.post("/tasks", async (req, res) => {
     const title = String(req.body?.title || "").trim();
     const columnId = String(req.body?.column_id || "").trim();
     const tags = Array.isArray(req.body?.tags) ? req.body.tags : [];
-    const assignedTo = req.body?.assigned_to ? Number(req.body.assigned_to) : null;
+    const assigneeIds = parseAssigneeIds(req.body) || [];
+    const assignedTo = assigneeIds[0] || null;
     const parsedPriority = parsePriority(req.body?.priority);
     if (parsedPriority && typeof parsedPriority === "object" && parsedPriority.error) {
       return res.status(400).json({ error: parsedPriority.error });
@@ -357,13 +425,13 @@ router.post("/tasks", async (req, res) => {
     }
     const colName = colRows[0].name;
 
-    if (assignedTo !== null) {
+    if (assigneeIds.length > 0) {
       const { rows: assigneeRows } = await client.query(
-        "SELECT id FROM users WHERE id = $1 AND is_active = true",
-        [assignedTo]
+        "SELECT id FROM users WHERE id = ANY($1::int[]) AND is_active = true",
+        [assigneeIds]
       );
-      if (assigneeRows.length === 0) {
-        return res.status(400).json({ error: "Selected assignee is not an active team member." });
+      if (assigneeRows.length !== assigneeIds.length) {
+        return res.status(400).json({ error: "One or more selected assignees are not active team members." });
       }
     }
 
@@ -381,6 +449,7 @@ router.post("/tasks", async (req, res) => {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [taskId, board.id, columnId, title.slice(0, 120), nextPos, parsedPriority, req.user.id, assignedTo, req.user.id]
     );
+    await syncTaskAssignees(client, taskId, assigneeIds);
     await syncTaskTags(client, board.id, taskId, tags);
     await logActivity(client, {
       taskId,
@@ -392,7 +461,7 @@ router.post("/tasks", async (req, res) => {
     await client.query("COMMIT");
 
     const { rows } = await query(
-      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id`,
+      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
       [taskId]
     );
     const [formatted] = await formatTasksWithSubtasks(rows);
@@ -413,7 +482,7 @@ router.patch("/tasks/:id", async (req, res) => {
     const board = await getBoard();
 
     const { rows: existingRows } = await client.query(
-      "SELECT id, column_id, title, assigned_to, priority FROM tasks WHERE id = $1 AND is_archived = false",
+      "SELECT id, column_id, title, assigned_to, priority, is_completed, completed_at, completed_by FROM tasks WHERE id = $1 AND is_archived = false",
       [taskId]
     );
     if (existingRows.length === 0) {
@@ -436,10 +505,7 @@ router.patch("/tasks/:id", async (req, res) => {
     }
 
     const nextColumnId = req.body?.column_id !== undefined ? String(req.body.column_id) : existing.column_id;
-    const nextAssignedTo =
-      req.body?.assigned_to !== undefined
-        ? (req.body.assigned_to ? Number(req.body.assigned_to) : null)
-        : existing.assigned_to;
+    const requestedAssigneeIds = parseAssigneeIds(req.body);
 
     if (nextColumnId !== existing.column_id) {
       const { rows: colCheck } = await client.query("SELECT id FROM columns WHERE id = $1", [nextColumnId]);
@@ -447,23 +513,71 @@ router.patch("/tasks/:id", async (req, res) => {
         return res.status(404).json({ error: "Target column not found." });
       }
     }
-    if (nextAssignedTo !== null && nextAssignedTo !== existing.assigned_to) {
-      const { rows: assigneeRows } = await client.query(
-        "SELECT id FROM users WHERE id = $1 AND is_active = true",
-        [nextAssignedTo]
-      );
-      if (assigneeRows.length === 0) {
-        return res.status(400).json({ error: "Selected assignee is not an active team member." });
+
+    let nextAssignedTo = existing.assigned_to;
+    if (requestedAssigneeIds !== undefined) {
+      if (requestedAssigneeIds.length > 0) {
+        const { rows: currentAssignees } = await client.query(
+          "SELECT user_id FROM task_assignees WHERE task_id = $1",
+          [taskId]
+        );
+        const existingIdSet = new Set(currentAssignees.map((r) => r.user_id));
+        if (existing.assigned_to) existingIdSet.add(existing.assigned_to);
+        const newlyAddedIds = requestedAssigneeIds.filter((id) => !existingIdSet.has(id));
+        if (newlyAddedIds.length > 0) {
+          const { rows: activeRows } = await client.query(
+            "SELECT id FROM users WHERE id = ANY($1::int[]) AND is_active = true",
+            [newlyAddedIds]
+          );
+          if (activeRows.length !== newlyAddedIds.length) {
+            return res.status(400).json({ error: "One or more selected assignees are not active team members." });
+          }
+        }
       }
+      nextAssignedTo = requestedAssigneeIds[0] || null;
     }
+
+    const nextCompleted =
+      req.body?.is_completed !== undefined ? Boolean(req.body.is_completed) : Boolean(existing.is_completed);
+    const completionChanged = nextCompleted !== Boolean(existing.is_completed);
+    const nextCompletedAt = completionChanged
+      ? nextCompleted
+        ? new Date()
+        : null
+      : existing.completed_at;
+    const nextCompletedBy = completionChanged
+      ? nextCompleted
+        ? req.user.id
+        : null
+      : existing.completed_by;
+    const shouldArchive = completionChanged && nextCompleted;
 
     await client.query("BEGIN");
     await client.query(
       `UPDATE tasks
-       SET title = $1, column_id = $2, assigned_to = $3, priority = $4, updated_by = $5, updated_at = NOW()
-       WHERE id = $6`,
-      [nextTitle.slice(0, 120), nextColumnId, nextAssignedTo, nextPriority, req.user.id, taskId]
+       SET title = $1, column_id = $2, assigned_to = $3, priority = $4,
+           is_completed = $5, completed_at = $6, completed_by = $7,
+           is_archived = CASE WHEN $8 THEN true ELSE is_archived END,
+           archived_at = CASE WHEN $8 THEN NOW() ELSE archived_at END,
+           updated_by = $9, updated_at = NOW()
+       WHERE id = $10`,
+      [
+        nextTitle.slice(0, 120),
+        nextColumnId,
+        nextAssignedTo,
+        nextPriority,
+        nextCompleted,
+        nextCompletedAt,
+        nextCompletedBy,
+        shouldArchive,
+        req.user.id,
+        taskId
+      ]
     );
+
+    if (requestedAssigneeIds !== undefined) {
+      await syncTaskAssignees(client, taskId, requestedAssigneeIds);
+    }
 
     if (Array.isArray(req.body?.tags)) {
       await syncTaskTags(client, board.id, taskId, req.body.tags);
@@ -483,7 +597,7 @@ router.patch("/tasks/:id", async (req, res) => {
         userId: req.user.id,
         action: "moved"
       });
-    } else {
+    } else if (!completionChanged) {
       await logActivity(client, {
         taskId,
         taskTitle: nextTitle.slice(0, 120),
@@ -491,10 +605,26 @@ router.patch("/tasks/:id", async (req, res) => {
         action: "edited"
       });
     }
+
+    if (completionChanged) {
+      let fromColName = null;
+      if (shouldArchive) {
+        const { rows: colRows } = await client.query("SELECT name FROM columns WHERE id = $1", [nextColumnId]);
+        fromColName = colRows[0]?.name || null;
+      }
+      await logActivity(client, {
+        taskId,
+        taskTitle: nextTitle.slice(0, 120),
+        fromColName,
+        toColName: shouldArchive ? "Archive" : null,
+        userId: req.user.id,
+        action: nextCompleted ? "completed" : "reopened"
+      });
+    }
     await client.query("COMMIT");
 
     const { rows } = await query(
-      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id`,
+      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
       [taskId]
     );
     const [formatted] = await formatTasksWithSubtasks(rows);
@@ -513,7 +643,7 @@ router.post("/tasks/:id/take", async (req, res) => {
     const taskId = req.params.id;
     const { rows: updatedRows } = await query(
       `UPDATE tasks
-       SET assigned_to = $1, updated_by = $1, updated_at = NOW()
+       SET assigned_to = COALESCE(assigned_to, $1), updated_by = $1, updated_at = NOW()
        WHERE id = $2 AND is_archived = false
        RETURNING title`,
       [req.user.id, taskId]
@@ -521,6 +651,11 @@ router.post("/tasks/:id/take", async (req, res) => {
     if (updatedRows.length === 0) {
       return res.status(404).json({ error: "Task not found." });
     }
+
+    await query(
+      "INSERT INTO task_assignees (task_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      [taskId, req.user.id]
+    );
 
     await logActivity(
       { query },
@@ -533,7 +668,7 @@ router.post("/tasks/:id/take", async (req, res) => {
     );
 
     const { rows } = await query(
-      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id`,
+      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
       [taskId]
     );
     const [formatted] = await formatTasksWithSubtasks(rows);
@@ -541,6 +676,63 @@ router.post("/tasks/:id/take", async (req, res) => {
   } catch (err) {
     console.error("Take task error:", err);
     res.status(500).json({ error: "Failed to take task." });
+  }
+});
+
+router.post("/tasks/:id/complete", async (req, res) => {
+  try {
+    const taskId = req.params.id;
+    const { rows: existingRows } = await query(
+      `SELECT t.id, t.title, t.is_completed, c.name AS column_name
+       FROM tasks t
+       LEFT JOIN columns c ON c.id = t.column_id
+       WHERE t.id = $1 AND t.is_archived = false`,
+      [taskId]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ error: "Task not found." });
+    }
+
+    const existing = existingRows[0];
+    const nextCompleted =
+      req.body?.is_completed !== undefined
+        ? Boolean(req.body.is_completed)
+        : !Boolean(existing.is_completed);
+
+    await query(
+      `UPDATE tasks
+       SET is_completed = $1,
+           completed_at = CASE WHEN $1 THEN NOW() ELSE NULL END,
+           completed_by = CASE WHEN $1 THEN $2::int ELSE NULL END,
+           is_archived = CASE WHEN $1 THEN true ELSE false END,
+           archived_at = CASE WHEN $1 THEN NOW() ELSE NULL END,
+           updated_by = $2,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [nextCompleted, req.user.id, taskId]
+    );
+
+    await logActivity(
+      { query },
+      {
+        taskId,
+        taskTitle: existing.title,
+        fromColName: nextCompleted ? (existing.column_name || null) : null,
+        toColName: nextCompleted ? "Archive" : null,
+        userId: req.user.id,
+        action: nextCompleted ? "completed" : "reopened"
+      }
+    );
+
+    const { rows } = await query(
+      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
+      [taskId]
+    );
+    const [formatted] = await formatTasksWithSubtasks(rows);
+    res.json({ task: formatted });
+  } catch (err) {
+    console.error("Complete task error:", err);
+    res.status(500).json({ error: "Failed to update ticket completion." });
   }
 });
 
@@ -574,7 +766,7 @@ router.patch("/tasks/:id/move", async (req, res) => {
     const isSameColumn = cur.column_id === targetColumnId;
     if (isSameColumn && !hasTargetPos) {
       const { rows } = await query(
-        `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id`,
+        `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
         [taskId]
       );
       const [formatted] = await formatTasksWithSubtasks(rows);
@@ -626,7 +818,7 @@ router.patch("/tasks/:id/move", async (req, res) => {
     await client.query("COMMIT");
 
     const { rows } = await query(
-      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id`,
+      `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
       [taskId]
     );
     const [formatted] = await formatTasksWithSubtasks(rows);
@@ -898,7 +1090,7 @@ router.get("/archive", async (_req, res) => {
     const { rows } = await query(
       `${TASK_SELECT_SQL}
        WHERE t.board_id = $1 AND t.is_archived = true
-       GROUP BY t.id, cb.id, ab.id, ub.id
+       GROUP BY t.id, cb.id, ab.id, ub.id, compb.id
        ORDER BY t.archived_at DESC NULLS LAST`,
       [board.id]
     );
@@ -945,7 +1137,14 @@ router.post("/archive/:id/restore", async (req, res) => {
 
     await query(
       `UPDATE tasks
-       SET is_archived = false, archived_at = NULL, column_id = $1, updated_by = $2, updated_at = NOW()
+       SET is_archived = false,
+           archived_at = NULL,
+           is_completed = false,
+           completed_at = NULL,
+           completed_by = NULL,
+           column_id = $1,
+           updated_by = $2,
+           updated_at = NOW()
        WHERE id = $3`,
       [targetColId, req.user.id, taskId]
     );

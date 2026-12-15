@@ -73,6 +73,13 @@ export const api = {
     }),
   takeTask: (id) =>
     request(`/api/tasks/${id}/take`, { method: "POST" }),
+  completeTask: (id, isCompleted) =>
+    request(`/api/tasks/${id}/complete`, {
+      method: "POST",
+      body: JSON.stringify(
+        isCompleted !== undefined ? { is_completed: Boolean(isCompleted) } : {}
+      )
+    }),
   moveTask: (id, targetColumnId, targetPosition = null) =>
     request(`/api/tasks/${id}/move`, {
       method: "PATCH",

@@ -16,6 +16,7 @@ export default function Column({
   onDeleteColumn,
   onAddTask,
   onTakeTask,
+  onToggleCompleteTask,
   onEditTask,
   onDeleteTask,
   onToggleSubtask
@@ -29,7 +30,7 @@ export default function Column({
   const [newTitle, setNewTitle] = useState("");
   const [newPriority, setNewPriority] = useState("");
   const [selectedTags, setSelectedTags] = useState([]);
-  const [assignedTo, setAssignedTo] = useState("");
+  const [selectedAssignees, setSelectedAssignees] = useState([]);
 
   const isOverWip = col.is_wip_tracked && tasks.length > wipLimit;
   const canRemove = tasks.length === 0 && !col.is_wip_tracked && !col.is_done_col;
@@ -47,6 +48,12 @@ export default function Column({
   function toggleTag(tagName) {
     setSelectedTags((prev) =>
       prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
+    );
+  }
+
+  function toggleAssignee(userId) {
+    setSelectedAssignees((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
     );
   }
 
@@ -70,12 +77,12 @@ export default function Column({
       title: trimmed,
       priority: newPriority ? Number(newPriority) : null,
       tags: selectedTags,
-      assigned_to: assignedTo ? Number(assignedTo) : null
+      assignee_ids: selectedAssignees
     });
     setNewTitle("");
     setNewPriority("");
     setSelectedTags([]);
-    setAssignedTo("");
+    setSelectedAssignees([]);
     setShowAddForm(false);
   }
 
@@ -191,6 +198,7 @@ export default function Column({
                       onDragEnd();
                     }}
                     onTake={onTakeTask}
+                    onToggleComplete={onToggleCompleteTask}
                     onEdit={onEditTask}
                     onDelete={onDeleteTask}
                     onToggleSubtask={onToggleSubtask}
@@ -236,14 +244,44 @@ export default function Column({
             />
 
             <label>Assign to (optional):</label>
-            <select value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)}>
-              <option value="">-- Unassigned --</option>
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 4,
+                marginBottom: 4,
+                maxHeight: 64,
+                overflowY: "auto",
+                border: "1px inset #aaaaaa",
+                padding: 2,
+                background: "#fff"
+              }}
+            >
               {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  @{u.username} ({u.display_name})
-                </option>
+                <label
+                  key={u.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 2,
+                    fontSize: 11,
+                    background: u.badge_color || "#cce0ff",
+                    padding: "0 3px",
+                    border: "1px solid #999",
+                    margin: "1px 0",
+                    cursor: "pointer"
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedAssignees.includes(u.id)}
+                    onChange={() => toggleAssignee(u.id)}
+                    style={{ margin: 0 }}
+                  />
+                  @{u.username}
+                </label>
               ))}
-            </select>
+            </div>
 
             <label>Tags:</label>
             <div
@@ -297,7 +335,7 @@ export default function Column({
                   setNewTitle("");
                   setNewPriority("");
                   setSelectedTags([]);
-                  setAssignedTo("");
+                  setSelectedAssignees([]);
                 }}
               >
                 Cancel

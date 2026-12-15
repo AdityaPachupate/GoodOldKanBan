@@ -13,8 +13,17 @@ export default function EditTaskModal({
   const [title, setTitle] = useState(task.title);
   const [columnId, setColumnId] = useState(task.column_id || "");
   const [priority, setPriority] = useState(task.priority != null ? String(task.priority) : "");
-  const [assignedTo, setAssignedTo] = useState(task.assigned_to ? String(task.assigned_to.id) : "");
+  const initialAssignees =
+    Array.isArray(task.assignees) && task.assignees.length > 0
+      ? task.assignees
+      : task.assigned_to
+        ? [task.assigned_to]
+        : [];
+  const [selectedAssigneeIds, setSelectedAssigneeIds] = useState(
+    initialAssignees.map((u) => u.id)
+  );
   const [selectedTags, setSelectedTags] = useState(task.tags || []);
+  const [isCompleted, setIsCompleted] = useState(Boolean(task.is_completed));
   const [saving, setSaving] = useState(false);
 
   const [subtasks, setSubtasks] = useState(task.subtasks || []);
@@ -29,6 +38,12 @@ export default function EditTaskModal({
     );
   }
 
+  function toggleAssignee(userId) {
+    setSelectedAssigneeIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     const trimmed = title.trim();
@@ -39,8 +54,9 @@ export default function EditTaskModal({
         title: trimmed,
         column_id: columnId,
         priority: priority ? Number(priority) : null,
-        assigned_to: assignedTo ? Number(assignedTo) : null,
-        tags: selectedTags
+        assignee_ids: selectedAssigneeIds,
+        tags: selectedTags,
+        is_completed: isCompleted
       });
       onClose();
     } finally {
@@ -158,25 +174,69 @@ export default function EditTaskModal({
               </div>
               <div style={{ flex: 1 }}>
                 <label style={{ display: "block", fontWeight: "bold", fontSize: 12, marginBottom: 2 }}>
-                  Taken By (Assignee):
+                  Assignees ({selectedAssigneeIds.length}):
                 </label>
-                <select
-                  className="retro-input"
-                  value={assignedTo}
-                  onChange={(e) => setAssignedTo(e.target.value)}
+                <div
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 4,
+                    border: "1px inset #aaa",
+                    padding: 4,
+                    background: "#fff",
+                    maxHeight: 68,
+                    overflowY: "auto"
+                  }}
                 >
-                  <option value="">-- Unassigned --</option>
-                  {task.assigned_to && !users.some((u) => u.id === task.assigned_to.id) && (
-                    <option value={task.assigned_to.id}>
-                      @{task.assigned_to.username} ({task.assigned_to.display_name} - inactive)
-                    </option>
-                  )}
+                  {initialAssignees
+                    .filter((u) => !users.some((active) => active.id === u.id))
+                    .map((u) => (
+                      <label
+                        key={u.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 3,
+                          fontSize: 11,
+                          background: u.badge_color || "#eee",
+                          padding: "1px 4px",
+                          border: "1px solid #999",
+                          cursor: "pointer"
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedAssigneeIds.includes(u.id)}
+                          onChange={() => toggleAssignee(u.id)}
+                          style={{ margin: 0 }}
+                        />
+                        @{u.username} (inactive)
+                      </label>
+                    ))}
                   {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      @{u.username} ({u.display_name})
-                    </option>
+                    <label
+                      key={u.id}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 3,
+                        fontSize: 11,
+                        background: u.badge_color || "#cce0ff",
+                        padding: "1px 4px",
+                        border: "1px solid #999",
+                        cursor: "pointer"
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedAssigneeIds.includes(u.id)}
+                        onChange={() => toggleAssignee(u.id)}
+                        style={{ margin: 0 }}
+                      />
+                      @{u.username}
+                    </label>
                   ))}
-                </select>
+                </div>
               </div>
             </div>
 
@@ -222,13 +282,34 @@ export default function EditTaskModal({
               </div>
             </div>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginBottom: 10 }}>
-              <button type="submit" className="btn btn-green" disabled={saving}>
-                {saving ? "Saving..." : "Save Task"}
-              </button>
-              <button type="button" className="btn btn-red" onClick={onClose}>
-                Close
-              </button>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginBottom: 10 }}>
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 12,
+                  fontWeight: "bold",
+                  color: isCompleted ? "#1f6f1f" : "#003366",
+                  cursor: "pointer"
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isCompleted}
+                  onChange={(e) => setIsCompleted(e.target.checked)}
+                  style={{ margin: 0 }}
+                />
+                ✓ Mark ticket as completed (archives ticket)
+              </label>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button type="submit" className="btn btn-green" disabled={saving}>
+                  {saving ? "Saving..." : "Save Task"}
+                </button>
+                <button type="button" className="btn btn-red" onClick={onClose}>
+                  Close
+                </button>
+              </div>
             </div>
           </form>
 

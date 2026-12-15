@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   title TEXT NOT NULL,
   position INT NOT NULL DEFAULT 0,
   priority INT CHECK (priority IS NULL OR priority >= 1),
+  is_completed BOOLEAN NOT NULL DEFAULT false,
+  completed_at TIMESTAMPTZ,
+  completed_by INT REFERENCES users(id) ON DELETE SET NULL,
   is_archived BOOLEAN NOT NULL DEFAULT false,
   archived_at TIMESTAMPTZ,
   created_by INT REFERENCES users(id) ON DELETE SET NULL,
@@ -47,6 +50,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_by INT REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS task_assignees (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (task_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS task_tags (

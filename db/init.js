@@ -30,10 +30,17 @@ export async function initDatabase() {
   // Idempotent migrations for existing databases
   await pool.query(`
     ALTER TABLE tasks ADD COLUMN IF NOT EXISTS priority INT;
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS is_completed BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+    ALTER TABLE tasks ADD COLUMN IF NOT EXISTS completed_by INT REFERENCES users(id) ON DELETE SET NULL;
     ALTER TABLE task_activity ADD COLUMN IF NOT EXISTS task_title TEXT NOT NULL DEFAULT '';
     ALTER TABLE task_activity ADD COLUMN IF NOT EXISTS from_column_name TEXT;
     ALTER TABLE task_activity ADD COLUMN IF NOT EXISTS to_column_name TEXT;
     ALTER TABLE task_activity ALTER COLUMN task_id DROP NOT NULL;
+    INSERT INTO task_assignees (task_id, user_id)
+    SELECT id, assigned_to FROM tasks
+    WHERE assigned_to IS NOT NULL
+    ON CONFLICT DO NOTHING;
   `);
 
   const client = await pool.connect();

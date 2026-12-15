@@ -6,6 +6,8 @@ const ACTION_LABELS = {
   created: "CREATED",
   taken: "TAKEN",
   edited: "EDITED",
+  completed: "COMPLETED",
+  reopened: "REOPENED",
   archived: "ARCHIVED",
   subtask_added: "SUBTASK+",
   subtask_toggled: "SUBTASK"
@@ -50,6 +52,19 @@ export default function TimelineView({ users, onBack }) {
     }
     if (ev.action === "taken") {
       return <span>Claimed ticket</span>;
+    }
+    if (ev.action === "completed") {
+      return ev.to_column_name ? (
+        <span>
+          Completed: <strong>{ev.from_column_name || "?"}</strong> &rarr;{" "}
+          <strong>{ev.to_column_name}</strong>
+        </span>
+      ) : (
+        <span>Marked ticket as completed</span>
+      );
+    }
+    if (ev.action === "reopened") {
+      return <span>Reopened ticket</span>;
     }
     if (ev.details) {
       return <span>{ev.details}</span>;
@@ -124,6 +139,8 @@ export default function TimelineView({ users, onBack }) {
               <option value="taken">Taken</option>
               <option value="created">Created</option>
               <option value="edited">Edited</option>
+              <option value="completed">Completed</option>
+              <option value="reopened">Reopened</option>
               <option value="archived">Archived</option>
               <option value="subtask_added">Subtask Added</option>
               <option value="subtask_toggled">Subtask Checked</option>
