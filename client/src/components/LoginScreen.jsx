@@ -1,11 +1,25 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { api } from "../api";
 
-export default function LoginScreen({ onLoginSuccess }) {
+export default function LoginScreen({ onLoginSuccess, onViewPublicLeaderboard }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [publicEnabled, setPublicEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getPublicLeaderboardStatus()
+      .then((res) => {
+        if (active && res?.enabled) setPublicEnabled(true);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -67,7 +81,7 @@ export default function LoginScreen({ onLoginSuccess }) {
               />
             </div>
           </div>
-          <div className="modal-footer" style={{ padding: "14px 12px" }}>
+          <div className="modal-footer" style={{ padding: "14px 12px", flexDirection: "column", gap: 8 }}>
             <button
               type="submit"
               className="btn btn-blue"
@@ -76,6 +90,18 @@ export default function LoginScreen({ onLoginSuccess }) {
             >
               {loading ? "Signing in..." : "Sign In"}
             </button>
+            {publicEnabled && onViewPublicLeaderboard && (
+              <a
+                href="#public-leaderboard"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onViewPublicLeaderboard();
+                }}
+                style={{ fontSize: 12, color: "#003366", textDecoration: "underline" }}
+              >
+                🏆 View Public Leaderboard
+              </a>
+            )}
           </div>
         </form>
       </div>

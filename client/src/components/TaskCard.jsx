@@ -4,6 +4,7 @@ export default function TaskCard({
   task,
   tags,
   currentUser,
+  isLastColumn = false,
   isDragging,
   onDragStart,
   onDragEnd,
@@ -28,6 +29,29 @@ export default function TaskCard({
   const subtasks = task.subtasks || [];
   const doneCount = subtasks.filter((s) => s.is_done).length;
   const allDone = subtasks.length > 0 && doneCount === subtasks.length;
+  const doneSubtaskWorkers = subtasks
+    .filter((s) => s.is_done && s.assigned_to?.id)
+    .map((s) => s.assigned_to);
+  const contributors =
+    Array.isArray(task.credit_contributors) && task.credit_contributors.length > 0
+      ? task.credit_contributors
+      : [
+          ...new Map(
+            [...assignees, ...doneSubtaskWorkers].map((u) => [u.id, u])
+          ).values()
+        ];
+  const completeTooltip = !isLastColumn
+    ? ""
+    : contributors.length === 0
+      ? "Mark ticket complete & archive (⚠ Unassigned — assign worker first to get leaderboard credit)"
+      : contributors.length > 1
+        ? `Mark ticket complete & archive (splits credit: ${contributors.map((u) => `@${u.username}${u.share_pct ? ` ${u.share_pct}%` : ""}`).join(", ")})`
+        : `Mark ticket complete & archive (credits @${contributors[0].username})`;
+  const isAdmin = currentUser?.role === "admin";
+  const isDoneOrLast = isLastColumn || Boolean(task.is_completed);
+  const canCompleteNow = isLastColumn && !task.is_completed;
+  const canReopenNow = Boolean(task.is_completed) && isAdmin;
+  const canDelete = isAdmin || (Boolean(currentUser && task.created_by?.id === currentUser.id) && !isDoneOrLast);
 
   async function handleToggle(sub) {
     if (togglingId === sub.id) return;
@@ -65,15 +89,17 @@ export default function TaskCard({
       onDragEnd={onDragEnd}
     >
       <div className="task-card-actions">
-        <button
-          type="button"
-          className={`task-complete-link${task.is_completed ? " is-done" : ""}`}
-          onClick={handleToggleComplete}
-          disabled={togglingComplete}
-          title={task.is_completed ? "Reopen ticket" : "Mark ticket as completed"}
-        >
-          {task.is_completed ? "[undo]" : "[✓]"}
-        </button>
+        {(canCompleteNow || canReopenNow) && (
+          <button
+            type="button"
+            className={`task-complete-link${task.is_completed ? " is-done" : ""}`}
+            onClick={handleToggleComplete}
+            disabled={togglingComplete}
+            title={task.is_completed ? "Reopen ticket" : completeTooltip || "Mark ticket as completed & archive"}
+          >
+            {task.is_completed ? "[undo]" : "[✓]"}
+          </button>
+        )}
         <button
           type="button"
           className="task-edit-link"
@@ -82,14 +108,16 @@ export default function TaskCard({
         >
           [edit]
         </button>
-        <button
-          type="button"
-          className="task-delete"
-          onClick={() => onDelete(task)}
-          title="Delete task"
-        >
-          [x]
-        </button>
+        {canDelete && (
+          <button
+            type="button"
+            className="task-delete"
+            onClick={() => onDelete(task)}
+            title="Delete task"
+          >
+            [x]
+          </button>
+        )}
       </div>
 
       <div className="task-title">{task.title}</div>
@@ -196,13 +224,13 @@ export default function TaskCard({
           )}
         </div>
 
-        {!isAssignedToMe && (
+        {!isAssignedToMe && !isDoneOrLast && (
           <button
             type="button"
             className="btn btn-blue"
             style={{ fontSize: 10, padding: "1px 5px", flexShrink: 0 }}
             onClick={() => onTake(task)}
-            title="Assign this task to yourself"
+            title="Join / assign this task to yourself"
           >
             Take
           </button>
@@ -212,7 +240,7 @@ export default function TaskCard({
       <div className="task-attribution">
         {task.created_by ? `by @${task.created_by.username}` : "by [former user]"}
         {task.updated_by ? ` • edited @${task.updated_by.username}` : ""}
-        {task.is_completed && task.completed_by ? ` • done @${task.completed_by.username}` : ""}
+        {task.is_completed && task.completed_by ? ` • closed @${task.completed_by.username}` : ""}
       </div>
     </div>
   );

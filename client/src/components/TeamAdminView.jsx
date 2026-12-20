@@ -14,6 +14,9 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
   const [resetTarget, setResetTarget] = useState(null);
   const [resetPassword, setResetPassword] = useState("");
   const [resetting, setResetting] = useState(false);
+  const [ghTarget, setGhTarget] = useState(null);
+  const [ghHandleInput, setGhHandleInput] = useState("");
+  const [savingGh, setSavingGh] = useState(false);
 
   async function loadUsers() {
     try {
@@ -79,6 +82,24 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
       showModal("Error", err.message);
     } finally {
       setResetting(false);
+    }
+  }
+
+  async function handleSaveGitHubHandle(e) {
+    e.preventDefault();
+    if (!ghTarget) return;
+    setSavingGh(true);
+    try {
+      await api.updateUser(ghTarget.id, { github_username: ghHandleInput.trim() });
+      await loadUsers();
+      onUsersChanged();
+      setStatus(`Updated GitHub handle for @${ghTarget.username}.`);
+      setGhTarget(null);
+      setGhHandleInput("");
+    } catch (err) {
+      showModal("Error", err.message);
+    } finally {
+      setSavingGh(false);
     }
   }
 
@@ -169,13 +190,14 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
         <div style={{ overflowX: "auto" }}>
           <table className="retro-table">
           <thead>
-            <tr>
-              <th>User ID</th>
-              <th>Display Name</th>
-              <th>Role</th>
-              <th>Status</th>
-              {isAdmin && <th>Actions</th>}
-            </tr>
+              <tr>
+                <th>User ID</th>
+                <th>Display Name</th>
+                <th>GitHub</th>
+                <th>Role</th>
+                <th>Status</th>
+                {isAdmin && <th>Actions</th>}
+              </tr>
           </thead>
           <tbody>
             {users.map((u) => (
@@ -189,6 +211,9 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
                   </span>
                 </td>
                 <td>{u.display_name}</td>
+                <td style={{ fontSize: 12, color: "#555" }}>
+                  {u.github_username ? `@${u.github_username}` : "—"}
+                </td>
                 <td>{u.role}</td>
                 <td>
                   <strong style={{ color: u.is_active ? "#006600" : "#cc0000" }}>
@@ -197,6 +222,17 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
                 </td>
                 {isAdmin && (
                   <td style={{ display: "flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ fontSize: 11 }}
+                      onClick={() => {
+                        setGhTarget(u);
+                        setGhHandleInput(u.github_username || "");
+                      }}
+                    >
+                      GitHub
+                    </button>
                     <button
                       type="button"
                       className="btn"
@@ -226,6 +262,56 @@ export default function TeamAdminView({ currentUser, onUsersChanged, setStatus, 
           </table>
         </div>
       </div>
+
+      {isAdmin && ghTarget && (
+        <div className="modal-overlay">
+          <div className="modal-box">
+            <div className="modal-title-bar">
+              <span>💻 GitHub Handle (@{ghTarget.username})</span>
+              <div
+                className="close-x"
+                onClick={() => {
+                  setGhTarget(null);
+                  setGhHandleInput("");
+                }}
+              >
+                &#215;
+              </div>
+            </div>
+            <form onSubmit={handleSaveGitHubHandle}>
+              <div className="modal-content">
+                <label style={{ display: "block", fontWeight: "bold", fontSize: 12, marginBottom: 4 }}>
+                  GitHub Username (leave blank to unlink):
+                </label>
+                <input
+                  type="text"
+                  className="retro-input"
+                  value={ghHandleInput}
+                  onChange={(e) => setGhHandleInput(e.target.value)}
+                  placeholder="e.g. octocat"
+                  maxLength={60}
+                  autoFocus
+                />
+              </div>
+              <div className="modal-footer">
+                <button type="submit" className="btn btn-blue" disabled={savingGh}>
+                  {savingGh ? "Saving..." : "Save Handle"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-red"
+                  onClick={() => {
+                    setGhTarget(null);
+                    setGhHandleInput("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {isAdmin && resetTarget && (
         <div className="modal-overlay">

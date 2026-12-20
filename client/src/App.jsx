@@ -6,6 +6,7 @@ import Column from "./components/Column";
 import EditTaskModal from "./components/EditTaskModal";
 import TeamAdminView from "./components/TeamAdminView";
 import TimelineView from "./components/TimelineView";
+import LeaderboardView from "./components/LeaderboardView";
 import ArchiveView from "./components/ArchiveView";
 import SettingsView from "./components/SettingsView";
 import VersionView from "./components/VersionView";
@@ -40,7 +41,9 @@ export default function App() {
     tasks: [],
     tags: [],
     users: [],
-    notes: []
+    notes: [],
+    archivedCount: 0,
+    leaders: { tickets: [], commits: [] }
   });
 
   // Inline UI state
@@ -50,7 +53,15 @@ export default function App() {
   const [newTagColor, setNewTagColor] = useState("#ffff99");
   const [dragTaskId, setDragTaskId] = useState(null);
   const dragRef = useRef({ taskId: null, fromColId: null });
-  const [editingTask, setEditingTask] = useState(null);
+  const [editingTaskId, setEditingTaskId] = useState(null);
+  const [leaderboardOpenTick, setLeaderboardOpenTick] = useState(0);
+  const [showPublicLeaderboard, setShowPublicLeaderboard] = useState(
+    () => window.location.hash === "#public-leaderboard"
+  );
+
+  const editingTask = editingTaskId
+    ? board.tasks.find((t) => t.id === editingTaskId) || null
+    : null;
 
   const showModal = useCallback((title, message, onOk = null, onCancel = null, showCancel = false) => {
     setModal({ title, message, onOk, onCancel, showCancel });
@@ -65,6 +76,7 @@ export default function App() {
       }
     } catch (err) {
       if (err.status === 401) {
+        setEditingTaskId(null);
         setUser(null);
       } else if (!silent) {
         setStatusMsg(err.message);
@@ -106,16 +118,17 @@ export default function App() {
     if (!user) return;
     const interval = setInterval(() => {
       const activeTag = document.activeElement?.tagName;
-      if (editingTask || modal || activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA") {
+      if (editingTaskId || modal || activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA") {
         return;
       }
       loadBoard(true);
     }, 15000);
     return () => clearInterval(interval);
-  }, [user, editingTask, modal, loadBoard]);
+  }, [user, editingTaskId, modal, loadBoard]);
 
   async function handleLogout() {
     await api.logout();
+    setEditingTaskId(null);
     setUser(null);
     setActiveTab("board");
     setStatusMsg("Signed out.");
@@ -180,11 +193,20 @@ export default function App() {
 
   async function handleSaveTask(taskId, payload) {
     try {
-      await api.updateTask(taskId, payload);
+      const data = await api.updateTask(taskId, payload);
       await loadBoard(true);
-      setStatusMsg(
-        payload.is_completed ? "Ticket marked as completed and archived." : "Task updated."
-      );
+      if (payload.is_completed) {
+        const credited = (data.task?.credit_contributors || [])
+          .map((c) => `@${c.username}`)
+          .join(", ");
+        setStatusMsg(
+          credited
+            ? `Ticket "${data.task?.title || "task"}" completed & archived (credit: ${credited}).`
+            : `Ticket "${data.task?.title || "task"}" completed & archived (unattributed — no assignee).`
+        );
+      } else {
+        setStatusMsg("Task updated.");
+      }
     } catch (err) {
       showModal("Error", err.message);
       throw err;
@@ -204,11 +226,20 @@ export default function App() {
   async function handleToggleCompleteTask(task) {
     try {
       const nextCompleted = !task.is_completed;
-      await api.completeTask(task.id, nextCompleted);
+      const data = await api.completeTask(task.id, nextCompleted);
       await loadBoard(true);
-      setStatusMsg(
-        nextCompleted ? "Ticket marked as completed and archived." : "Ticket reopened."
-      );
+      if (nextCompleted) {
+        const credited = (data.task?.credit_contributors || [])
+          .map((c) => `@${c.username}${data.task.credit_contributors.length > 1 ? ` ${c.share_pct}%` : ""}`)
+          .join(", ");
+        setStatusMsg(
+          credited
+            ? `"${task.title}" completed → Archive (credit: ${credited}).`
+            : `"${task.title}" completed → Archive (no assignee for leaderboard credit).`
+        );
+      } else {
+        setStatusMsg("Ticket reopened.");
+      }
     } catch (err) {
       showModal("Error", err.message);
     }
@@ -375,19 +406,21 @@ export default function App() {
 
   return (
     <>
-      <Modal modal={modal} onClose={() => setModal(null)} />
-
-      {editingTask && (
+      {user && editingTask && (
         <EditTaskModal
+          key={editingTask.id}
           task={editingTask}
           columns={board.columns}
           tags={board.tags}
           users={board.users}
+          currentUser={user}
           onSave={handleSaveTask}
           onSubtasksChanged={() => loadBoard(true)}
-          onClose={() => setEditingTask(null)}
+          onClose={() => setEditingTaskId(null)}
         />
       )}
+
+      <Modal modal={modal} onClose={() => setModal(null)} />
 
       {user && (
         <>
@@ -425,106 +458,119 @@ export default function App() {
 
         {user && (
           <div id="nav-bar">
-            <a
-              className={`nav-tab${activeTab === "board" ? " active" : ""}`}
-              href="#board"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("board");
-                loadBoard(true);
-              }}
-            >
-              Board
-            </a>
-            <a
-              className={`nav-tab${activeTab === "timeline" ? " active" : ""}`}
-              href="#timeline"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("timeline");
-              }}
-            >
-              Timeline
-            </a>
-            <a
-              className={`nav-tab${activeTab === "archive" ? " active" : ""}`}
-              href="#archive"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("archive");
-              }}
-            >
-              Archive
-            </a>
-            <a
-              className={`nav-tab${activeTab === "settings" ? " active" : ""}`}
-              href="#settings"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("settings");
-              }}
-            >
-              Settings
-            </a>
-            <a
-              className={`nav-tab${activeTab === "team" ? " active" : ""}`}
-              href="#team"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("team");
-              }}
-            >
-              Team
-            </a>
-            <a
-              className={`nav-tab${activeTab === "version" ? " active" : ""}`}
-              href="#version"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("version");
-              }}
-            >
-              Version
-            </a>
-            <a
-              className={`nav-tab${activeTab === "tips" ? " active" : ""}`}
-              href="#tips"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab("tips");
-              }}
-            >
-              Tips
-            </a>
-            <a
-              className="nav-tab"
-              href="#about"
-              onClick={(e) => {
-                e.preventDefault();
-                showModal(
-                  "About Developer",
-                  <div>
-                    <p>
-                      i love the way internet was before attention focused algorithms hence designed
-                      this website to take me back in time.
-                    </p>
-                    <br />
-                    <a href="https://x.com/Adityatwtss" target="_blank" rel="noreferrer">
-                      𝕏 (@Adityatwtss)
-                    </a>
-                    <br />
-                    <a href="https://adityapachupate.vercel.app/" target="_blank" rel="noreferrer">
-                      📁 Portfolio
-                    </a>
-                  </div>
-                );
-              }}
-            >
-              About Dev
-            </a>
-            <a className="nav-tab" href="https://www.buymeacoffee.com/" target="_blank" rel="noreferrer">
-              ☕ Buy Coffee
-            </a>
+            <div id="nav-tabs">
+              <a
+                className={`nav-tab${activeTab === "board" ? " active" : ""}`}
+                href="#board"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("board");
+                  loadBoard(true);
+                }}
+              >
+                Board
+              </a>
+              <a
+                className={`nav-tab${activeTab === "timeline" ? " active" : ""}`}
+                href="#timeline"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("timeline");
+                }}
+              >
+                Timeline
+              </a>
+              <a
+                className={`nav-tab${activeTab === "leaderboard" ? " active" : ""}`}
+                href="#leaderboard"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("leaderboard");
+                  setLeaderboardOpenTick((n) => n + 1);
+                }}
+              >
+                Leaderboard
+              </a>
+              <a
+                className={`nav-tab${activeTab === "archive" ? " active" : ""}`}
+                href="#archive"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("archive");
+                }}
+              >
+                Archive{board.archivedCount > 0 ? ` (${board.archivedCount})` : ""}
+              </a>
+              <a
+                className={`nav-tab${activeTab === "settings" ? " active" : ""}`}
+                href="#settings"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("settings");
+                }}
+              >
+                Settings
+              </a>
+              <a
+                className={`nav-tab${activeTab === "team" ? " active" : ""}`}
+                href="#team"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("team");
+                }}
+              >
+                Team
+              </a>
+              <a
+                className={`nav-tab${activeTab === "version" ? " active" : ""}`}
+                href="#version"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("version");
+                }}
+              >
+                Version
+              </a>
+              <a
+                className={`nav-tab${activeTab === "tips" ? " active" : ""}`}
+                href="#tips"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setActiveTab("tips");
+                }}
+              >
+                Tips
+              </a>
+              <a
+                className="nav-tab"
+                href="#about"
+                onClick={(e) => {
+                  e.preventDefault();
+                  showModal(
+                    "About Developer",
+                    <div>
+                      <p>
+                        i love the way internet was before attention focused algorithms hence designed
+                        this website to take me back in time.
+                      </p>
+                      <br />
+                      <a href="https://x.com/Adityatwtss" target="_blank" rel="noreferrer">
+                        𝕏 (@Adityatwtss)
+                      </a>
+                      <br />
+                      <a href="https://adityapachupate.vercel.app/" target="_blank" rel="noreferrer">
+                        📁 Portfolio
+                      </a>
+                    </div>
+                  );
+                }}
+              >
+                About Dev
+              </a>
+              <a className="nav-tab" href="https://www.buymeacoffee.com/" target="_blank" rel="noreferrer">
+                ☕ Buy Coffee
+              </a>
+            </div>
             <div id="nav-right">
               Logged in as:{" "}
               <a
@@ -547,8 +593,8 @@ export default function App() {
               >
                 Logout
               </a>
-              </div>
             </div>
+          </div>
           )}
         </div>
         </>
@@ -562,7 +608,38 @@ export default function App() {
           </div>
         </div>
       ) : !user ? (
-        <LoginScreen onLoginSuccess={(u) => setUser(u)} />
+        showPublicLeaderboard ? (
+          <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: "#cccccc" }}>
+            <div id="site-banner">
+              <div>
+                🖥️ <strong>GoodOld Kanban</strong> &nbsp;|&nbsp; Public Leaderboard
+              </div>
+              <div id="datetime-display">{datetime}</div>
+            </div>
+            <LeaderboardView
+              isPublicMode
+              onBack={() => {
+                setShowPublicLeaderboard(false);
+                if (window.location.hash === "#public-leaderboard") {
+                  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+                }
+              }}
+              showModal={showModal}
+              setStatus={setStatusMsg}
+            />
+          </div>
+        ) : (
+          <LoginScreen
+            onLoginSuccess={(u) => {
+              setShowPublicLeaderboard(false);
+              setUser(u);
+            }}
+            onViewPublicLeaderboard={() => {
+              window.location.hash = "#public-leaderboard";
+              setShowPublicLeaderboard(true);
+            }}
+          />
+        )
       ) : (
         <div id="main-wrap">
           {/* SIDEBAR */}
@@ -582,6 +659,21 @@ export default function App() {
                         <td>{board.tasks.filter((t) => t.column_id === col.id).length}</td>
                       </tr>
                     ))}
+                    <tr>
+                      <td>
+                        <a
+                          href="#archive"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setActiveTab("archive");
+                          }}
+                          style={{ color: "#003366", textDecoration: "underline" }}
+                        >
+                          Archived
+                        </a>
+                      </td>
+                      <td>{board.archivedCount || 0}</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
@@ -672,8 +764,79 @@ export default function App() {
             {activeTab === "board" && (
               <div id="board-area">
                 <div id="board-header">
-                  <div>
+                  <div id="board-title-row">
                     <div id="board-title">📌 {board.settings?.boardTitle || "GoodOld Kanban"}</div>
+                    {(() => {
+                      const ticketLeaders = board.leaders?.tickets || [];
+                      const commitLeaders = board.leaders?.commits || [];
+                      const openLeaderboard = () => {
+                        setActiveTab("leaderboard");
+                        setLeaderboardOpenTick((n) => n + 1);
+                      };
+                      return (
+                        <div
+                          id="board-leaders-bar"
+                          onClick={openLeaderboard}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openLeaderboard();
+                            }
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          title="Current #1 leader(s) — click to view Leaderboard"
+                        >
+                          <span className="board-leader-prefix">🏆 Leaders:</span>
+                          {ticketLeaders.length === 0 && commitLeaders.length === 0 ? (
+                            <span style={{ color: "#666666", fontStyle: "italic" }}>None yet</span>
+                          ) : (
+                            <>
+                              {ticketLeaders.length > 0 && (
+                                <span className="board-leader-group">
+                                  <span className="board-leader-kind">Tickets</span>
+                                  {ticketLeaders.slice(0, 3).map((leader) => (
+                                    <span
+                                      key={leader.id}
+                                      className="user-badge"
+                                      style={{ backgroundColor: leader.badge_color || "#ffddaa" }}
+                                      title={`${leader.display_name} (@${leader.username}) — ${leader.score} quality pts (${leader.completed} ticket(s))`}
+                                    >
+                                      🥇 {leader.display_name}
+                                    </span>
+                                  ))}
+                                  {ticketLeaders.length > 3 && (
+                                    <span style={{ fontSize: 10, color: "#555" }}>
+                                      +{ticketLeaders.length - 3}
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                              {commitLeaders.length > 0 && (
+                                <span className="board-leader-group">
+                                  <span className="board-leader-kind">Commits</span>
+                                  {commitLeaders.slice(0, 3).map((cl) => (
+                                    <span
+                                      key={cl.key}
+                                      className="user-badge"
+                                      style={{ backgroundColor: cl.badge_color || "#ddeeff" }}
+                                      title={`${cl.display_name}${cl.login ? ` (@${cl.login})` : ""} — ${cl.score} commit quality pts (${cl.commits} commits)`}
+                                    >
+                                      🚀 {cl.display_name}
+                                    </span>
+                                  ))}
+                                  {commitLeaders.length > 3 && (
+                                    <span style={{ fontSize: 10, color: "#555" }}>
+                                      +{commitLeaders.length - 3}
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div id="board-actions">
                     <a
@@ -698,6 +861,17 @@ export default function App() {
                       title="View ticket movement & activity timeline"
                     >
                       🕒 Timeline
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setActiveTab("leaderboard");
+                        setLeaderboardOpenTick((n) => n + 1);
+                      }}
+                      title="View tickets completed & GitHub commits leaderboard"
+                    >
+                      🏆 Leaderboard
                     </button>
                     <button
                       type="button"
@@ -733,10 +907,11 @@ export default function App() {
                   <table id="board-table">
                     <tbody>
                       <tr>
-                        {board.columns.map((col) => (
+                        {board.columns.map((col, idx) => (
                           <td key={col.id}>
                             <Column
                               col={col}
+                              isLastColumn={idx === board.columns.length - 1}
                               tasks={board.tasks.filter((t) => t.column_id === col.id)}
                               tags={board.tags}
                               users={board.users}
@@ -757,7 +932,7 @@ export default function App() {
                               onAddTask={handleAddTask}
                               onTakeTask={handleTakeTask}
                               onToggleCompleteTask={handleToggleCompleteTask}
-                              onEditTask={(t) => setEditingTask(t)}
+                              onEditTask={(t) => setEditingTaskId(t.id)}
                               onDeleteTask={handleDeleteTask}
                               onToggleSubtask={handleToggleSubtask}
                             />
@@ -820,11 +995,29 @@ export default function App() {
               <TimelineView users={board.users} onBack={() => setActiveTab("board")} />
             )}
 
+            {activeTab === "leaderboard" && (
+              <LeaderboardView
+                currentUser={user}
+                openTick={leaderboardOpenTick}
+                onProfileUpdated={(updatedUser) => {
+                  setUser(updatedUser);
+                  loadBoard(true);
+                }}
+                onBack={() => {
+                  setActiveTab("board");
+                  loadBoard(true);
+                }}
+                showModal={showModal}
+                setStatus={setStatusMsg}
+              />
+            )}
+
             {activeTab === "archive" && (
               <ArchiveView
                 currentUser={user}
                 tags={board.tags}
                 onRestored={() => loadBoard(true)}
+                onArchiveChanged={() => loadBoard(true)}
                 showModal={showModal}
                 setStatus={setStatusMsg}
               />
@@ -859,7 +1052,10 @@ export default function App() {
             {activeTab === "tips" && (
               <TipsView
                 wipLimit={board.settings?.wipLimit || 3}
-                onBack={() => setActiveTab("board")}
+                onBack={() => {
+                  setActiveTab("board");
+                  loadBoard(true);
+                }}
               />
             )}
           </div>

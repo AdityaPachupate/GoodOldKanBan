@@ -3,6 +3,7 @@ import TaskCard from "./TaskCard";
 
 export default function Column({
   col,
+  isLastColumn = false,
   tasks,
   tags,
   users,
@@ -190,6 +191,7 @@ export default function Column({
                     task={task}
                     tags={tags}
                     currentUser={currentUser}
+                    isLastColumn={isLastColumn}
                     isDragging={dragTaskId === task.id}
                     onDragStart={onDragStart}
                     onDragEnd={() => {
@@ -211,15 +213,16 @@ export default function Column({
         })()}
       </div>
 
-      <div className="col-footer">
-        <button
-          type="button"
-          className="btn btn-green"
-          style={{ width: "100%", fontSize: 12 }}
-          onClick={() => setShowAddForm((v) => !v)}
-        >
-          + Add Task
-        </button>
+      {!col.is_done_col && !isLastColumn && (
+        <div className="col-footer">
+          <button
+            type="button"
+            className="btn btn-green"
+            style={{ width: "100%", fontSize: 12 }}
+            onClick={() => setShowAddForm((v) => !v)}
+          >
+            + Add Task
+          </button>
 
         {showAddForm && (
           <form className="add-task-form" onSubmit={submitNewTask}>
@@ -343,7 +346,8 @@ export default function Column({
             </div>
           </form>
         )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

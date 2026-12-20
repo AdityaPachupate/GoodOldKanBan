@@ -9,6 +9,7 @@ const ACTION_LABELS = {
   completed: "COMPLETED",
   reopened: "REOPENED",
   archived: "ARCHIVED",
+  deleted: "DELETED",
   subtask_added: "SUBTASK+",
   subtask_toggled: "SUBTASK"
 };
@@ -16,15 +17,19 @@ const ACTION_LABELS = {
 export default function TimelineView({ users, onBack }) {
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [userId, setUserId] = useState("");
   const [action, setAction] = useState("");
   const [limit, setLimit] = useState(100);
 
   const loadTimeline = useCallback(async () => {
     setLoading(true);
+    setError("");
     try {
       const data = await api.getTimeline({ userId, action, limit });
       setEvents(data.events || []);
+    } catch (err) {
+      setError(err.message || "Failed to load timeline.");
     } finally {
       setLoading(false);
     }
@@ -142,6 +147,7 @@ export default function TimelineView({ users, onBack }) {
               <option value="completed">Completed</option>
               <option value="reopened">Reopened</option>
               <option value="archived">Archived</option>
+              <option value="deleted">Deleted</option>
               <option value="subtask_added">Subtask Added</option>
               <option value="subtask_toggled">Subtask Checked</option>
             </select>
@@ -160,6 +166,8 @@ export default function TimelineView({ users, onBack }) {
             </select>
           </label>
         </div>
+
+        {error && <div className="error-box">{error}</div>}
 
         {loading ? (
           <div style={{ textAlign: "center", padding: 20, color: "#666" }}>Loading timeline...</div>

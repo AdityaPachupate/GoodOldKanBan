@@ -73,11 +73,20 @@ body {
     background: #336699;
     padding: 3px 6px;
     display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 24px;
+}
+
+#nav-tabs {
+    display: flex;
     justify-content: center;
     align-items: center;
-    gap: 10px;
-    position: relative;
-    min-height: 24px;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex: 1 1 auto;
 }
 
 .nav-tab {
@@ -90,6 +99,7 @@ body {
     cursor: pointer;
     color: #003366;
     text-decoration: none;
+    white-space: nowrap;
 }
 
 .nav-tab:hover,
@@ -99,10 +109,9 @@ body {
 }
 
 #nav-right {
-    position: absolute;
-    right: 6px;
     font-size: 12px;
     color: #ffffff;
+    white-space: nowrap;
 }
 
 #nav-right a {
@@ -202,9 +211,19 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-bottom: 8px;
     border-bottom: 2px solid #336699;
     padding-bottom: 4px;
+}
+
+#board-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    min-width: 0;
 }
 
 #board-title {
@@ -214,10 +233,46 @@ body {
     font-family: Georgia, serif;
 }
 
+#board-leaders-bar {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    background: #ffffff;
+    border: 1px solid #99badd;
+    padding: 2px 7px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+#board-leaders-bar:hover {
+    background: #f0f7ff;
+    border-color: #336699;
+}
+
+.board-leader-prefix {
+    font-weight: bold;
+    color: #003366;
+}
+
+.board-leader-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.board-leader-kind {
+    color: #555555;
+    font-size: 10px;
+    text-transform: uppercase;
+    font-weight: bold;
+}
+
 #board-actions {
     display: flex;
     gap: 4px;
     align-items: center;
+    flex-wrap: wrap;
 }
 
 /* ---- TEAM NOTE BOARD ---- */
@@ -837,6 +892,7 @@ body {
 .event-taken { background: #ffddaa; border-color: #cc8844; color: #663300; }
 .event-edited { background: #ffffcc; border-color: #cccc66; color: #666600; }
 .event-archived { background: #dddddd; border-color: #999999; color: #444444; }
+.event-deleted { background: #ffdddd; border-color: #cc3333; color: #880000; }
 .event-subtask_added,
 .event-subtask_toggled { background: #eeddff; border-color: #aa88cc; color: #440066; }
 
@@ -1100,8 +1156,231 @@ body {
     margin-bottom: 10px;
 }
 
+/* ---- LEADERBOARD ---- */
+.lb-period-group {
+    display: inline-flex;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.lb-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.lb-stat-box {
+    background: #f6f6f6;
+    border: 1px solid #aaaaaa;
+    padding: 8px 10px;
+}
+
+.lb-stat-label {
+    font-size: 11px;
+    color: #555555;
+    font-weight: bold;
+    margin-bottom: 4px;
+}
+
+.lb-stat-value {
+    font-size: 18px;
+    font-weight: bold;
+    color: #003366;
+    word-break: break-word;
+}
+
+.lb-rank {
+    font-weight: bold;
+    color: #333333;
+}
+
+.lb-rank-1 {
+    color: #996600;
+}
+
+.lb-rank-2 {
+    color: #555555;
+}
+
+.lb-rank-3 {
+    color: #8b4513;
+}
+
+.lb-score-cell {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.lb-score-num {
+    min-width: 28px;
+    font-size: 13px;
+    color: #003366;
+}
+
+.lb-bar-track {
+    flex: 1;
+    height: 12px;
+    background: #eeeeee;
+    border: 1px inset #aaaaaa;
+    min-width: 60px;
+}
+
+.lb-bar-fill {
+    height: 100%;
+    transition: width 0.2s ease;
+}
+
+.lb-bar-tickets {
+    background: #338833;
+}
+
+.lb-bar-commits {
+    background: #336699;
+}
+
+.lb-gh-tag {
+    font-size: 11px;
+    background: #eef4ff;
+    border: 1px solid #99badd;
+    color: #003366;
+    padding: 0 4px;
+}
+
+.lb-repo-form {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    background: #f6f6f6;
+    border: 1px solid #cccccc;
+    padding: 8px;
+    margin-bottom: 10px;
+}
+
+.lb-repo-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: #f9f9f9;
+    border: 1px solid #dddddd;
+    padding: 6px 8px;
+    margin-bottom: 10px;
+    font-size: 12px;
+}
+
+.lb-meta-pill {
+    background: #ffffff;
+    border: 1px solid #cccccc;
+    padding: 1px 6px;
+    font-size: 11px;
+    color: #333333;
+}
+
+.lb-avatar {
+    width: 20px;
+    height: 20px;
+    border: 1px solid #777777;
+    vertical-align: middle;
+    flex-shrink: 0;
+}
+
+.lb-avatar-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 1px solid #999999;
+    background: #eeeeee;
+    font-size: 11px;
+    flex-shrink: 0;
+}
+
+.lb-bot-pill {
+    font-size: 10px;
+    font-weight: bold;
+    background: #eeeeee;
+    border: 1px solid #999999;
+    color: #555555;
+    padding: 0 3px;
+}
+
+.lb-commit-msg {
+    color: #333333;
+    font-size: 11px;
+    max-width: 280px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.lb-quality-pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 1px 5px;
+    border: 1px solid #888888;
+    white-space: nowrap;
+}
+
+.lb-q-valuable {
+    background: #e6f2ff;
+    border-color: #336699;
+    color: #003366;
+}
+
+.lb-q-low {
+    background: #fff0d6;
+    border-color: #cc6600;
+    color: #883300;
+}
+
+.lb-q-merge {
+    background: #eeeeee;
+    border-color: #999999;
+    color: #555555;
+}
+
+.lb-pending-box {
+    background: #fff8dc;
+    border: 1px solid #cc9933;
+    padding: 8px;
+    margin-bottom: 10px;
+    font-size: 12px;
+}
+
+.lb-pending-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 5px 0;
+    border-top: 1px dotted #d6b669;
+}
+
+.lb-pending-row:first-of-type {
+    margin-top: 6px;
+}
+
+.lb-sync-banner {
+    font-size: 11px;
+    color: #003366;
+    background: #e6f2ff;
+    border: 1px solid #99badd;
+    padding: 3px 8px;
+    margin-bottom: 8px;
+}
+
 /* ---- MOBILE RESPONSIVENESS ---- */
 @media (max-width: 768px) {
+    .lb-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .login-wrap {
         justify-content: center;
         padding: 20px;
@@ -1134,6 +1413,7 @@ body {
         position: static;
         text-align: center;
         width: 100%;
+        white-space: normal;
         margin-top: 4px;
         padding-top: 4px;
         border-top: 1px solid rgba(255, 255, 255, 0.2);

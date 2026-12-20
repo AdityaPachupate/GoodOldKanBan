@@ -2,20 +2,58 @@ import crypto from "node:crypto";
 import { Router } from "express";
 import { getPool, query } from "../db/pool.js";
 import { requireAdmin, requireAuth } from "../middleware/auth.js";
+import { fetchBoardLeaders } from "./leaderboard.js";
 
 const router = Router();
 router.use(requireAuth);
+
+const MAX_PG_INT = 2147483647;
 
 function genId(prefix = "id") {
   return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
 }
 
-async function getBoard() {
-  const { rows } = await query("SELECT id, title, wip_limit FROM boards ORDER BY id ASC LIMIT 1");
+function parsePositiveInt32(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < 1 || num > MAX_PG_INT) return null;
+  return num;
+}
+
+async function getBoard({ includeGitHubStats = false } = {}) {
+  const { rows } = await query(
+    includeGitHubStats
+      ? "SELECT id, title, wip_limit, github_stats FROM boards ORDER BY id ASC LIMIT 1"
+      : "SELECT id, title, wip_limit FROM boards ORDER BY id ASC LIMIT 1"
+  );
   if (rows.length === 0) {
     throw new Error("Board not initialized.");
   }
   return rows[0];
+}
+
+export async function getLastBoardColumn(runner, boardId) {
+  const { rows } = await runner.query(
+    `SELECT id, name
+     FROM columns
+     WHERE board_id = $1
+     ORDER BY position DESC, id DESC
+     LIMIT 1`,
+    [boardId]
+  );
+  return rows[0] || null;
+}
+
+export async function validateCompletionColumn(runner, boardId, columnId) {
+  const lastCol = await getLastBoardColumn(runner, boardId);
+  if (!lastCol || columnId !== lastCol.id) {
+    const colHint = lastCol ? `"${lastCol.name}"` : "the last column";
+    return {
+      ok: false,
+      error: `Tickets can only be marked as complete in the last column (${colHint}). Move the ticket there first.`
+    };
+  }
+  return { ok: true, lastColumn: lastCol };
 }
 
 async function syncTaskAssignees(client, taskId, userIds) {
@@ -34,8 +72,8 @@ function parseAssigneeIds(body) {
     const unique = [];
     const seen = new Set();
     for (const raw of body.assignee_ids) {
-      const num = Number(raw);
-      if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+      const num = parsePositiveInt32(raw);
+      if (num !== null && !seen.has(num)) {
         seen.add(num);
         unique.push(num);
       }
@@ -43,8 +81,8 @@ function parseAssigneeIds(body) {
     return unique;
   }
   if (body?.assigned_to !== undefined) {
-    const num = body.assigned_to ? Number(body.assigned_to) : null;
-    return Number.isInteger(num) && num > 0 ? [num] : [];
+    const num = parsePositiveInt32(body.assigned_to);
+    return num !== null ? [num] : [];
   }
   return undefined;
 }
@@ -78,16 +116,94 @@ function mapUserSummary(prefix, row) {
 
 function parsePriority(raw) {
   if (raw === undefined || raw === null || raw === "") return null;
-  const num = Number(raw);
-  if (!Number.isInteger(num) || num < 1) {
+  const num = parsePositiveInt32(raw);
+  if (num === null) {
     return { error: "Priority must be a positive whole number (1, 2, 3, ...)." };
   }
   return num;
 }
 
+export function computeTaskCreditContributors({ assignees = [], assignedTo = null, subtasks = [] } = {}) {
+  const byId = new Map();
+
+  const ensureEntry = (user) => {
+    if (!user || !user.id) return null;
+    if (!byId.has(user.id)) {
+      byId.set(user.id, {
+        id: user.id,
+        username: user.username,
+        display_name: user.display_name,
+        badge_color: user.badge_color,
+        is_card_assignee: false,
+        done_subtasks: 0,
+        weight: 0
+      });
+    }
+    return byId.get(user.id);
+  };
+
+  const cardAssignees = Array.isArray(assignees) && assignees.length > 0
+    ? assignees
+    : assignedTo
+      ? [assignedTo]
+      : [];
+
+  for (const user of cardAssignees) {
+    const entry = ensureEntry(user);
+    if (entry && !entry.is_card_assignee) {
+      entry.is_card_assignee = true;
+      entry.weight += 1;
+    }
+  }
+
+  for (const sub of Array.isArray(subtasks) ? subtasks : []) {
+    if (sub?.is_done && sub.assigned_to?.id) {
+      const entry = ensureEntry(sub.assigned_to);
+      if (entry) {
+        entry.done_subtasks += 1;
+        entry.weight += 1;
+      }
+    }
+  }
+
+  const contributors = [...byId.values()];
+  const totalWeight = contributors.reduce((sum, c) => sum + c.weight, 0);
+  if (totalWeight <= 0) return [];
+
+  // Allocate integer percentages that sum cleanly to 100 using largest-remainder rounding
+  const withShares = contributors.map((c) => {
+    const exactPct = (c.weight / totalWeight) * 100;
+    const basePct = Math.floor(exactPct);
+    return {
+      ...c,
+      credit_share: Number((c.weight / totalWeight).toFixed(4)),
+      share_pct: basePct,
+      _remainder: exactPct - basePct
+    };
+  });
+
+  let remainder = 100 - withShares.reduce((sum, c) => sum + c.share_pct, 0);
+  const byRemainder = [...withShares].sort(
+    (a, b) => b._remainder - a._remainder || b.weight - a.weight || a.id - b.id
+  );
+  for (let i = 0; i < byRemainder.length && remainder > 0; i += 1) {
+    byRemainder[i].share_pct += 1;
+    remainder -= 1;
+  }
+
+  return withShares
+    .sort((a, b) => b.weight - a.weight || String(a.display_name || "").localeCompare(String(b.display_name || "")))
+    .map(({ _remainder, ...rest }) => rest);
+}
+
 function formatTaskRow(row, subtasks = [], assignees = []) {
   const primaryAssignee = assignees[0] || mapUserSummary("ab", row);
   const normalizedAssignees = assignees.length > 0 ? assignees : (primaryAssignee ? [primaryAssignee] : []);
+  const creditContributors = computeTaskCreditContributors({
+    assignees: normalizedAssignees,
+    assignedTo: primaryAssignee,
+    subtasks
+  });
   return {
     id: row.id,
     column_id: row.column_id,
@@ -104,6 +220,7 @@ function formatTaskRow(row, subtasks = [], assignees = []) {
     tags: Array.isArray(row.tags) ? row.tags.filter(Boolean) : [],
     subtasks,
     assignees: normalizedAssignees,
+    credit_contributors: creditContributors,
     created_by: mapUserSummary("cb", row),
     assigned_to: primaryAssignee,
     updated_by: mapUserSummary("ub", row)
@@ -214,8 +331,8 @@ async function fetchNoteReadsMap(noteIds, runner = { query }) {
 
 const TASK_SELECT_SQL = `
   SELECT
-    t.id, t.column_id, t.title, t.position, t.priority, t.is_completed, t.completed_at, t.is_archived, t.archived_at,
-    t.created_at, t.updated_at,
+    t.id, t.column_id, t.title, t.position, t.priority, t.is_completed, t.completed_at,
+    t.is_archived, t.archived_at, t.created_at, t.updated_at,
     cb.id AS cb_id, cb.username AS cb_username, cb.display_name AS cb_display_name, cb.badge_color AS cb_badge_color,
     ab.id AS ab_id, ab.username AS ab_username, ab.display_name AS ab_display_name, ab.badge_color AS ab_badge_color,
     ub.id AS ub_id, ub.username AS ub_username, ub.display_name AS ub_display_name, ub.badge_color AS ub_badge_color,
@@ -238,9 +355,9 @@ const TASK_SELECT_SQL = `
 // ============================================================
 router.get("/board", async (_req, res) => {
   try {
-    const board = await getBoard();
+    const board = await getBoard({ includeGitHubStats: true });
 
-    const [colRes, taskRes, tagRes, userRes, noteRes] = await Promise.all([
+    const [colRes, taskRes, tagRes, userRes, noteRes, archiveCountRes, leaders] = await Promise.all([
       query(
         `SELECT id, name, position, is_wip_tracked, is_done_col
          FROM columns
@@ -250,7 +367,7 @@ router.get("/board", async (_req, res) => {
       ),
       query(
         `${TASK_SELECT_SQL}
-         WHERE t.board_id = $1 AND t.is_archived = false
+         WHERE t.board_id = $1 AND t.is_archived = false AND t.is_completed = false
          GROUP BY t.id, cb.id, ab.id, ub.id, compb.id
          ORDER BY t.priority ASC NULLS LAST, t.position ASC, t.created_at ASC`,
         [board.id]
@@ -263,7 +380,8 @@ router.get("/board", async (_req, res) => {
         [board.id]
       ),
       query(
-        `SELECT id, username, display_name, badge_color, role
+        `SELECT id, username, display_name, badge_color, role,
+                COALESCE(github_username, '') AS github_username
          FROM users
          WHERE is_active = true
          ORDER BY display_name ASC`
@@ -278,7 +396,17 @@ router.get("/board", async (_req, res) => {
          WHERE n.board_id = $1
          ORDER BY n.created_at DESC`,
         [board.id]
-      )
+      ),
+      query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM tasks
+         WHERE board_id = $1 AND (is_archived = true OR is_completed = true)`,
+        [board.id]
+      ),
+      fetchBoardLeaders(query, board).catch((err) => {
+        console.error("Load board leaders warning:", err);
+        return { tickets: [], commits: [] };
+      })
     ]);
 
     const tasks = await formatTasksWithSubtasks(taskRes.rows);
@@ -301,7 +429,9 @@ router.get("/board", async (_req, res) => {
       tasks,
       tags: tagRes.rows,
       users: userRes.rows,
-      notes
+      notes,
+      archivedCount: archiveCountRes.rows[0]?.cnt ?? 0,
+      leaders
     });
   } catch (err) {
     console.error("Get board error:", err);
@@ -313,6 +443,8 @@ router.get("/board", async (_req, res) => {
 //  COLUMNS
 // ============================================================
 router.post("/columns", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const name = String(req.body?.name || "").trim();
     if (!name) {
@@ -320,24 +452,50 @@ router.post("/columns", async (req, res) => {
     }
 
     const board = await getBoard();
-    const { rows: maxRows } = await query(
-      "SELECT COALESCE(MAX(position), -1) AS max_pos FROM columns WHERE board_id = $1",
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: cols } = await client.query(
+      `SELECT id, position, is_done_col
+       FROM columns
+       WHERE board_id = $1
+       ORDER BY position ASC, id ASC
+       FOR UPDATE`,
       [board.id]
     );
-    const nextPos = Number(maxRows[0].max_pos) + 1;
-    const id = genId("col");
 
-    const { rows } = await query(
+    const firstDone = cols.find((c) => c.is_done_col);
+    let insertPos;
+    if (firstDone) {
+      insertPos = Number(firstDone.position);
+      await client.query(
+        `UPDATE columns
+         SET position = position + 1
+         WHERE board_id = $1 AND position >= $2`,
+        [board.id, insertPos]
+      );
+    } else {
+      const maxPos = cols.reduce((m, c) => Math.max(m, Number(c.position)), -1);
+      insertPos = maxPos + 1;
+    }
+
+    const id = genId("col");
+    const { rows } = await client.query(
       `INSERT INTO columns (id, board_id, name, position)
        VALUES ($1, $2, $3, $4)
        RETURNING id, name, position, is_wip_tracked, is_done_col`,
-      [id, board.id, name.slice(0, 40), nextPos]
+      [id, board.id, name.slice(0, 40), insertPos]
     );
 
+    await client.query("COMMIT");
+    inTx = false;
     res.status(201).json({ column: rows[0] });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Add column error:", err);
     res.status(500).json({ error: "Failed to add column." });
+  } finally {
+    client.release();
   }
 });
 
@@ -365,34 +523,50 @@ router.patch("/columns/:id", async (req, res) => {
 });
 
 router.delete("/columns/:id", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const colId = req.params.id;
-    const { rows: colRows } = await query(
-      "SELECT id, is_wip_tracked, is_done_col FROM columns WHERE id = $1",
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: colRows } = await client.query(
+      "SELECT id, is_wip_tracked, is_done_col FROM columns WHERE id = $1 FOR UPDATE",
       [colId]
     );
     if (colRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Column not found." });
     }
     if (colRows[0].is_wip_tracked || colRows[0].is_done_col) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(400).json({
         error: "Cannot remove a system-tracked column (WIP or Done)."
       });
     }
 
-    const { rows: activeTasks } = await query(
-      "SELECT id FROM tasks WHERE column_id = $1 AND is_archived = false LIMIT 1",
+    const { rows: activeTasks } = await client.query(
+      "SELECT id FROM tasks WHERE column_id = $1 AND is_archived = false LIMIT 1 FOR UPDATE",
       [colId]
     );
     if (activeTasks.length > 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(400).json({ error: "Cannot remove a column that still has tasks." });
     }
 
-    await query("DELETE FROM columns WHERE id = $1", [colId]);
+    await client.query("DELETE FROM columns WHERE id = $1", [colId]);
+    await client.query("COMMIT");
+    inTx = false;
     res.json({ ok: true });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Delete column error:", err);
     res.status(500).json({ error: "Failed to remove column." });
+  } finally {
+    client.release();
   }
 });
 
@@ -401,6 +575,7 @@ router.delete("/columns/:id", async (req, res) => {
 // ============================================================
 router.post("/tasks", async (req, res) => {
   const client = await getPool().connect();
+  let inTx = false;
   try {
     const title = String(req.body?.title || "").trim();
     const columnId = String(req.body?.column_id || "").trim();
@@ -419,11 +594,29 @@ router.post("/tasks", async (req, res) => {
       return res.status(400).json({ error: "Column ID is required." });
     }
 
-    const { rows: colRows } = await client.query("SELECT name FROM columns WHERE id = $1", [columnId]);
+    const board = await getBoard();
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: colRows } = await client.query(
+      "SELECT id, name, is_done_col FROM columns WHERE id = $1 AND board_id = $2 FOR SHARE",
+      [columnId, board.id]
+    );
     if (colRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Column not found." });
     }
-    const colName = colRows[0].name;
+    const targetCol = colRows[0];
+    const lastCol = await getLastBoardColumn(client, board.id);
+    if (targetCol.is_done_col || (lastCol && targetCol.id === lastCol.id)) {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(400).json({
+        error: `New tickets cannot be created directly in "${targetCol.name}". Add the ticket to an earlier column first.`
+      });
+    }
+    const colName = targetCol.name;
 
     if (assigneeIds.length > 0) {
       const { rows: assigneeRows } = await client.query(
@@ -431,11 +624,12 @@ router.post("/tasks", async (req, res) => {
         [assigneeIds]
       );
       if (assigneeRows.length !== assigneeIds.length) {
+        await client.query("ROLLBACK");
+        inTx = false;
         return res.status(400).json({ error: "One or more selected assignees are not active team members." });
       }
     }
 
-    const board = await getBoard();
     const { rows: maxRows } = await client.query(
       "SELECT COALESCE(MAX(position), -1) AS max_pos FROM tasks WHERE column_id = $1 AND is_archived = false",
       [columnId]
@@ -443,7 +637,6 @@ router.post("/tasks", async (req, res) => {
     const nextPos = Number(maxRows[0].max_pos) + 1;
     const taskId = genId("task");
 
-    await client.query("BEGIN");
     await client.query(
       `INSERT INTO tasks (id, board_id, column_id, title, position, priority, created_by, assigned_to, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -459,6 +652,7 @@ router.post("/tasks", async (req, res) => {
       action: "created"
     });
     await client.query("COMMIT");
+    inTx = false;
 
     const { rows } = await query(
       `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
@@ -467,7 +661,7 @@ router.post("/tasks", async (req, res) => {
     const [formatted] = await formatTasksWithSubtasks(rows);
     res.status(201).json({ task: formatted });
   } catch (err) {
-    await client.query("ROLLBACK");
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Create task error:", err);
     res.status(500).json({ error: "Failed to create task." });
   } finally {
@@ -477,52 +671,96 @@ router.post("/tasks", async (req, res) => {
 
 router.patch("/tasks/:id", async (req, res) => {
   const client = await getPool().connect();
+  let inTx = false;
   try {
     const taskId = req.params.id;
     const board = await getBoard();
 
+    const parsedPriority =
+      req.body?.priority !== undefined ? parsePriority(req.body.priority) : undefined;
+    if (parsedPriority && typeof parsedPriority === "object" && parsedPriority.error) {
+      return res.status(400).json({ error: parsedPriority.error });
+    }
+
+    await client.query("BEGIN");
+    inTx = true;
+
     const { rows: existingRows } = await client.query(
-      "SELECT id, column_id, title, assigned_to, priority, is_completed, completed_at, completed_by FROM tasks WHERE id = $1 AND is_archived = false",
-      [taskId]
+      `SELECT t.id, t.board_id, t.column_id, t.title, t.position, t.assigned_to, t.priority,
+              t.created_by, t.is_completed, t.is_archived, t.completed_at, t.completed_by,
+              t.entered_done_at, t.entered_done_by, t.reopen_count
+       FROM tasks t
+       WHERE t.id = $1 AND t.board_id = $2 AND t.is_archived = false
+       FOR UPDATE`,
+      [taskId, board.id]
     );
     if (existingRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Task not found." });
     }
 
     const existing = existingRows[0];
     const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : existing.title;
     if (!nextTitle) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(400).json({ error: "Task title cannot be empty." });
     }
 
-    let nextPriority = existing.priority ?? null;
-    if (req.body?.priority !== undefined) {
-      const parsedPriority = parsePriority(req.body.priority);
-      if (parsedPriority && typeof parsedPriority === "object" && parsedPriority.error) {
-        return res.status(400).json({ error: parsedPriority.error });
-      }
-      nextPriority = parsedPriority;
-    }
-
+    const nextPriority = parsedPriority !== undefined ? parsedPriority : (existing.priority ?? null);
     const nextColumnId = req.body?.column_id !== undefined ? String(req.body.column_id) : existing.column_id;
     const requestedAssigneeIds = parseAssigneeIds(req.body);
 
-    if (nextColumnId !== existing.column_id) {
-      const { rows: colCheck } = await client.query("SELECT id FROM columns WHERE id = $1", [nextColumnId]);
-      if (colCheck.length === 0) {
-        return res.status(404).json({ error: "Target column not found." });
-      }
+    const { rows: boardCols } = await client.query(
+      `SELECT id, name, is_done_col
+       FROM columns
+       WHERE board_id = $1
+       ORDER BY position ASC, id ASC
+       FOR SHARE`,
+      [board.id]
+    );
+    const colInfoMap = new Map(boardCols.map((c) => [c.id, c]));
+    const lastCol = boardCols.length > 0 ? boardCols[boardCols.length - 1] : null;
+
+    if (nextColumnId !== existing.column_id && !colInfoMap.has(nextColumnId)) {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(404).json({ error: "Target column not found." });
     }
+
+    const isDoneColId = (colId) => {
+      if (!colId) return false;
+      const c = colInfoMap.get(colId);
+      return Boolean(c?.is_done_col || (lastCol && colId === lastCol.id));
+    };
+
+    const wasInDone = isDoneColId(existing.column_id);
+    const willBeInDone = isDoneColId(nextColumnId);
 
     let nextAssignedTo = existing.assigned_to;
     if (requestedAssigneeIds !== undefined) {
+      const { rows: currentAssignees } = await client.query(
+        "SELECT user_id FROM task_assignees WHERE task_id = $1",
+        [taskId]
+      );
+      const existingIdSet = new Set(currentAssignees.map((r) => r.user_id));
+      if (existing.assigned_to) existingIdSet.add(existing.assigned_to);
+
+      const requestedSet = new Set(requestedAssigneeIds);
+      const assigneesChanged =
+        existingIdSet.size !== requestedSet.size ||
+        [...requestedSet].some((id) => !existingIdSet.has(id));
+
+      if (assigneesChanged && (wasInDone || existing.is_completed) && req.user.role !== "admin") {
+        await client.query("ROLLBACK");
+        inTx = false;
+        return res.status(403).json({
+          error: "Only an admin can change assignees after a ticket is in Done."
+        });
+      }
+
       if (requestedAssigneeIds.length > 0) {
-        const { rows: currentAssignees } = await client.query(
-          "SELECT user_id FROM task_assignees WHERE task_id = $1",
-          [taskId]
-        );
-        const existingIdSet = new Set(currentAssignees.map((r) => r.user_id));
-        if (existing.assigned_to) existingIdSet.add(existing.assigned_to);
         const newlyAddedIds = requestedAssigneeIds.filter((id) => !existingIdSet.has(id));
         if (newlyAddedIds.length > 0) {
           const { rows: activeRows } = await client.query(
@@ -530,6 +768,8 @@ router.patch("/tasks/:id", async (req, res) => {
             [newlyAddedIds]
           );
           if (activeRows.length !== newlyAddedIds.length) {
+            await client.query("ROLLBACK");
+            inTx = false;
             return res.status(400).json({ error: "One or more selected assignees are not active team members." });
           }
         }
@@ -537,38 +777,91 @@ router.patch("/tasks/:id", async (req, res) => {
       nextAssignedTo = requestedAssigneeIds[0] || null;
     }
 
-    const nextCompleted =
+    let nextCompleted =
       req.body?.is_completed !== undefined ? Boolean(req.body.is_completed) : Boolean(existing.is_completed);
+
+    // Moving a ticket out of Done is restricted to admins (prevents Done -> edit assignees -> Done loops)
+    if (wasInDone && !willBeInDone) {
+      if (req.user.role !== "admin") {
+        await client.query("ROLLBACK");
+        inTx = false;
+        return res.status(403).json({ error: "Only an admin can move or reopen a ticket out of Done." });
+      }
+      nextCompleted = false;
+    }
+
     const completionChanged = nextCompleted !== Boolean(existing.is_completed);
+    if (completionChanged && nextCompleted) {
+      const check = await validateCompletionColumn(client, board.id, nextColumnId);
+      if (!check.ok) {
+        await client.query("ROLLBACK");
+        inTx = false;
+        return res.status(400).json({ error: check.error });
+      }
+    }
+    if (completionChanged && !nextCompleted && req.user.role !== "admin") {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(403).json({ error: "Only an admin can reopen a completed ticket." });
+    }
+
+    let nextEnteredDoneAt = existing.entered_done_at;
+    let nextEnteredDoneBy = existing.entered_done_by;
+    if (!wasInDone && willBeInDone) {
+      nextEnteredDoneAt = existing.entered_done_at || new Date();
+      nextEnteredDoneBy = existing.entered_done_by || req.user.id;
+    } else if (wasInDone && !willBeInDone) {
+      nextEnteredDoneAt = null;
+      nextEnteredDoneBy = null;
+    }
+
     const nextCompletedAt = completionChanged
       ? nextCompleted
-        ? new Date()
+        ? existing.completed_at || existing.entered_done_at || new Date()
         : null
       : existing.completed_at;
+    // Record who marked the ticket complete as audit metadata; leaderboard credit uses assignees/subtask workers only
     const nextCompletedBy = completionChanged
       ? nextCompleted
         ? req.user.id
         : null
       : existing.completed_by;
-    const shouldArchive = completionChanged && nextCompleted;
+    const shouldArchive = nextCompleted && (!existing.is_archived || completionChanged);
+    const nextReopenCount =
+      completionChanged && !nextCompleted
+        ? Number(existing.reopen_count || 0) + 1
+        : Number(existing.reopen_count || 0);
 
-    await client.query("BEGIN");
+    let nextPosition = existing.position;
+    if (nextColumnId !== existing.column_id) {
+      const { rows: maxPosRows } = await client.query(
+        "SELECT COALESCE(MAX(position), -1) AS max_pos FROM tasks WHERE column_id = $1 AND is_archived = false",
+        [nextColumnId]
+      );
+      nextPosition = Number(maxPosRows[0].max_pos) + 1;
+    }
+
     await client.query(
       `UPDATE tasks
-       SET title = $1, column_id = $2, assigned_to = $3, priority = $4,
-           is_completed = $5, completed_at = $6, completed_by = $7,
-           is_archived = CASE WHEN $8 THEN true ELSE is_archived END,
-           archived_at = CASE WHEN $8 THEN NOW() ELSE archived_at END,
-           updated_by = $9, updated_at = NOW()
-       WHERE id = $10`,
+       SET title = $1, column_id = $2, position = $3, assigned_to = $4, priority = $5,
+           is_completed = $6, completed_at = $7, completed_by = $8,
+           entered_done_at = $9, entered_done_by = $10, reopen_count = $11,
+           is_archived = CASE WHEN $12 THEN true ELSE is_archived END,
+           archived_at = CASE WHEN $12 THEN NOW() ELSE archived_at END,
+           updated_by = $13, updated_at = NOW()
+       WHERE id = $14`,
       [
         nextTitle.slice(0, 120),
         nextColumnId,
+        nextPosition,
         nextAssignedTo,
         nextPriority,
         nextCompleted,
         nextCompletedAt,
         nextCompletedBy,
+        nextEnteredDoneAt,
+        nextEnteredDoneBy,
+        nextReopenCount,
         shouldArchive,
         req.user.id,
         taskId
@@ -584,16 +877,11 @@ router.patch("/tasks/:id", async (req, res) => {
     }
 
     if (nextColumnId !== existing.column_id) {
-      const { rows: colNames } = await client.query(
-        "SELECT id, name FROM columns WHERE id = ANY($1::text[])",
-        [[existing.column_id, nextColumnId].filter(Boolean)]
-      );
-      const colMap = new Map(colNames.map((c) => [c.id, c.name]));
       await logActivity(client, {
         taskId,
         taskTitle: nextTitle.slice(0, 120),
-        fromColName: colMap.get(existing.column_id) || null,
-        toColName: colMap.get(nextColumnId) || null,
+        fromColName: colInfoMap.get(existing.column_id)?.name || null,
+        toColName: colInfoMap.get(nextColumnId)?.name || null,
         userId: req.user.id,
         action: "moved"
       });
@@ -607,21 +895,17 @@ router.patch("/tasks/:id", async (req, res) => {
     }
 
     if (completionChanged) {
-      let fromColName = null;
-      if (shouldArchive) {
-        const { rows: colRows } = await client.query("SELECT name FROM columns WHERE id = $1", [nextColumnId]);
-        fromColName = colRows[0]?.name || null;
-      }
       await logActivity(client, {
         taskId,
         taskTitle: nextTitle.slice(0, 120),
-        fromColName,
+        fromColName: shouldArchive ? (colInfoMap.get(nextColumnId)?.name || null) : null,
         toColName: shouldArchive ? "Archive" : null,
         userId: req.user.id,
         action: nextCompleted ? "completed" : "reopened"
       });
     }
     await client.query("COMMIT");
+    inTx = false;
 
     const { rows } = await query(
       `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
@@ -630,7 +914,7 @@ router.patch("/tasks/:id", async (req, res) => {
     const [formatted] = await formatTasksWithSubtasks(rows);
     res.json({ task: formatted });
   } catch (err) {
-    await client.query("ROLLBACK");
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Update task error:", err);
     res.status(500).json({ error: "Failed to update task." });
   } finally {
@@ -639,33 +923,56 @@ router.patch("/tasks/:id", async (req, res) => {
 });
 
 router.post("/tasks/:id/take", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const taskId = req.params.id;
-    const { rows: updatedRows } = await query(
-      `UPDATE tasks
-       SET assigned_to = COALESCE(assigned_to, $1), updated_by = $1, updated_at = NOW()
-       WHERE id = $2 AND is_archived = false
-       RETURNING title`,
-      [req.user.id, taskId]
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: existingRows } = await client.query(
+      `SELECT t.id, t.board_id, t.column_id, t.title, t.is_completed, c.is_done_col
+       FROM tasks t
+       LEFT JOIN columns c ON c.id = t.column_id
+       WHERE t.id = $1 AND t.is_archived = false
+       FOR UPDATE OF t`,
+      [taskId]
     );
-    if (updatedRows.length === 0) {
+    if (existingRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Task not found." });
     }
 
-    await query(
+    const existing = existingRows[0];
+    const lastCol = await getLastBoardColumn(client, existing.board_id);
+    if (existing.is_completed || existing.is_done_col || (lastCol && existing.column_id === lastCol.id)) {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(400).json({ error: "Cannot claim a ticket that is already in Done or completed." });
+    }
+
+    await client.query(
+      `UPDATE tasks
+       SET assigned_to = COALESCE(assigned_to, $1), updated_by = $1, updated_at = NOW()
+       WHERE id = $2`,
+      [req.user.id, taskId]
+    );
+
+    await client.query(
       "INSERT INTO task_assignees (task_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
       [taskId, req.user.id]
     );
 
-    await logActivity(
-      { query },
-      {
-        taskId,
-        taskTitle: updatedRows[0].title,
-        userId: req.user.id,
-        action: "taken"
-      }
-    );
+    await logActivity(client, {
+      taskId,
+      taskTitle: existing.title,
+      userId: req.user.id,
+      action: "taken"
+    });
+
+    await client.query("COMMIT");
+    inTx = false;
 
     const { rows } = await query(
       `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
@@ -674,22 +981,35 @@ router.post("/tasks/:id/take", async (req, res) => {
     const [formatted] = await formatTasksWithSubtasks(rows);
     res.json({ task: formatted });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Take task error:", err);
     res.status(500).json({ error: "Failed to take task." });
+  } finally {
+    client.release();
   }
 });
 
 router.post("/tasks/:id/complete", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const taskId = req.params.id;
-    const { rows: existingRows } = await query(
-      `SELECT t.id, t.title, t.is_completed, c.name AS column_name
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: existingRows } = await client.query(
+      `SELECT t.id, t.board_id, t.column_id, t.title, t.created_by, t.is_completed,
+              t.is_archived, t.completed_at, t.completed_by, t.entered_done_at, t.entered_done_by,
+              c.name AS column_name, c.is_done_col
        FROM tasks t
        LEFT JOIN columns c ON c.id = t.column_id
-       WHERE t.id = $1 AND t.is_archived = false`,
+       WHERE t.id = $1 AND t.is_archived = false
+       FOR UPDATE OF t`,
       [taskId]
     );
     if (existingRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Task not found." });
     }
 
@@ -699,30 +1019,82 @@ router.post("/tasks/:id/complete", async (req, res) => {
         ? Boolean(req.body.is_completed)
         : !Boolean(existing.is_completed);
 
-    await query(
+    // Idempotent no-op only if already in requested completion state AND properly archived when completed
+    if (nextCompleted === Boolean(existing.is_completed) && (!nextCompleted || existing.is_archived)) {
+      await client.query("COMMIT");
+      inTx = false;
+      const { rows } = await query(
+        `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
+        [taskId]
+      );
+      const [formatted] = await formatTasksWithSubtasks(rows);
+      return res.json({ task: formatted });
+    }
+
+    if (!nextCompleted && req.user.role !== "admin") {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(403).json({ error: "Only an admin can reopen a completed ticket." });
+    }
+
+    if (nextCompleted) {
+      const check = await validateCompletionColumn(client, existing.board_id, existing.column_id);
+      if (!check.ok) {
+        await client.query("ROLLBACK");
+        inTx = false;
+        return res.status(400).json({ error: check.error });
+      }
+    }
+
+    let reopenTargetColId = existing.column_id;
+    let reopenTargetColName = existing.column_name;
+    if (!nextCompleted) {
+      const { rows: cols } = await client.query(
+        `SELECT id, name, is_done_col
+         FROM columns
+         WHERE board_id = $1
+         ORDER BY position ASC, id ASC
+         FOR SHARE`,
+        [existing.board_id]
+      );
+      const lastCol = cols.length > 0 ? cols[cols.length - 1] : null;
+      if (existing.is_done_col || (lastCol && existing.column_id === lastCol.id)) {
+        const nonDone = cols.find((c) => !c.is_done_col && (!lastCol || c.id !== lastCol.id)) || cols[0];
+        if (nonDone) {
+          reopenTargetColId = nonDone.id;
+          reopenTargetColName = nonDone.name;
+        }
+      }
+    }
+
+    await client.query(
       `UPDATE tasks
        SET is_completed = $1,
-           completed_at = CASE WHEN $1 THEN NOW() ELSE NULL END,
+           completed_at = CASE WHEN $1 THEN COALESCE(completed_at, entered_done_at, NOW()) ELSE NULL END,
            completed_by = CASE WHEN $1 THEN $2::int ELSE NULL END,
+           entered_done_at = CASE WHEN $1 THEN entered_done_at ELSE NULL END,
+           entered_done_by = CASE WHEN $1 THEN entered_done_by ELSE NULL END,
+           column_id = CASE WHEN $1 THEN column_id ELSE $4 END,
+           reopen_count = CASE WHEN NOT $1 THEN reopen_count + 1 ELSE reopen_count END,
            is_archived = CASE WHEN $1 THEN true ELSE false END,
            archived_at = CASE WHEN $1 THEN NOW() ELSE NULL END,
            updated_by = $2,
            updated_at = NOW()
        WHERE id = $3`,
-      [nextCompleted, req.user.id, taskId]
+      [nextCompleted, req.user.id, taskId, reopenTargetColId]
     );
 
-    await logActivity(
-      { query },
-      {
-        taskId,
-        taskTitle: existing.title,
-        fromColName: nextCompleted ? (existing.column_name || null) : null,
-        toColName: nextCompleted ? "Archive" : null,
-        userId: req.user.id,
-        action: nextCompleted ? "completed" : "reopened"
-      }
-    );
+    await logActivity(client, {
+      taskId,
+      taskTitle: existing.title,
+      fromColName: existing.column_name || null,
+      toColName: nextCompleted ? "Archive" : (reopenTargetColName || null),
+      userId: req.user.id,
+      action: nextCompleted ? "completed" : "reopened"
+    });
+
+    await client.query("COMMIT");
+    inTx = false;
 
     const { rows } = await query(
       `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
@@ -731,13 +1103,17 @@ router.post("/tasks/:id/complete", async (req, res) => {
     const [formatted] = await formatTasksWithSubtasks(rows);
     res.json({ task: formatted });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Complete task error:", err);
     res.status(500).json({ error: "Failed to update ticket completion." });
+  } finally {
+    client.release();
   }
 });
 
 router.patch("/tasks/:id/move", async (req, res) => {
   const client = await getPool().connect();
+  let inTx = false;
   try {
     const taskId = req.params.id;
     const targetColumnId = String(req.body?.target_column_id || "").trim();
@@ -747,24 +1123,33 @@ router.patch("/tasks/:id/move", async (req, res) => {
     if (!targetColumnId) {
       return res.status(400).json({ error: "target_column_id is required." });
     }
-    if (hasTargetPos && (!Number.isInteger(rawTargetPos) || rawTargetPos < 0)) {
+    if (hasTargetPos && (!Number.isInteger(rawTargetPos) || rawTargetPos < 0 || rawTargetPos > MAX_PG_INT)) {
       return res.status(400).json({ error: "target_position must be a non-negative integer." });
     }
 
+    await client.query("BEGIN");
+    inTx = true;
+
     const { rows: curRows } = await client.query(
-      `SELECT t.title, t.column_id, c.name AS from_col_name
+      `SELECT t.board_id, t.title, t.column_id, t.is_completed,
+              c.name AS from_col_name, c.is_done_col AS from_is_done
        FROM tasks t
        LEFT JOIN columns c ON c.id = t.column_id
-       WHERE t.id = $1 AND t.is_archived = false`,
+       WHERE t.id = $1 AND t.is_archived = false
+       FOR UPDATE OF t`,
       [taskId]
     );
     if (curRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Task not found." });
     }
 
     const cur = curRows[0];
     const isSameColumn = cur.column_id === targetColumnId;
     if (isSameColumn && !hasTargetPos) {
+      await client.query("COMMIT");
+      inTx = false;
       const { rows } = await query(
         `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
         [taskId]
@@ -773,17 +1158,31 @@ router.patch("/tasks/:id/move", async (req, res) => {
       return res.json({ task: formatted });
     }
 
-    const { rows: tgtRows } = await client.query("SELECT name FROM columns WHERE id = $1", [targetColumnId]);
+    const { rows: tgtRows } = await client.query(
+      "SELECT id, name, is_done_col FROM columns WHERE id = $1 AND board_id = $2 FOR SHARE",
+      [targetColumnId, cur.board_id]
+    );
     if (tgtRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Target column not found." });
     }
 
-    await client.query("BEGIN");
+    const lastCol = await getLastBoardColumn(client, cur.board_id);
+    const wasInDone = Boolean(cur.from_is_done || (lastCol && cur.column_id === lastCol.id));
+    const willBeInDone = Boolean(tgtRows[0].is_done_col || (lastCol && targetColumnId === lastCol.id));
+
+    if (wasInDone && !willBeInDone && req.user.role !== "admin") {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(403).json({ error: "Only an admin can move a ticket out of Done." });
+    }
 
     const { rows: colTaskRows } = await client.query(
       `SELECT id FROM tasks
        WHERE column_id = $1 AND is_archived = false AND id <> $2
-       ORDER BY priority ASC NULLS LAST, position ASC, created_at ASC`,
+       ORDER BY priority ASC NULLS LAST, position ASC, created_at ASC
+       FOR UPDATE`,
       [targetColumnId, taskId]
     );
 
@@ -793,12 +1192,42 @@ router.patch("/tasks/:id/move", async (req, res) => {
       : orderedIds.length;
     orderedIds.splice(insertIndex, 0, taskId);
 
-    await client.query(
-      `UPDATE tasks
-       SET column_id = $1, position = $2, updated_by = $3, updated_at = NOW()
-       WHERE id = $4 AND is_archived = false`,
-      [targetColumnId, insertIndex, req.user.id, taskId]
-    );
+    if (!wasInDone && willBeInDone) {
+      await client.query(
+        `UPDATE tasks
+         SET column_id = $1,
+             position = $2,
+             entered_done_at = COALESCE(entered_done_at, NOW()),
+             entered_done_by = COALESCE(entered_done_by, $3),
+             updated_by = $3,
+             updated_at = NOW()
+         WHERE id = $4 AND is_archived = false`,
+        [targetColumnId, insertIndex, req.user.id, taskId]
+      );
+    } else if (wasInDone && !willBeInDone) {
+      await client.query(
+        `UPDATE tasks
+         SET column_id = $1,
+             position = $2,
+             entered_done_at = NULL,
+             entered_done_by = NULL,
+             is_completed = false,
+             completed_at = NULL,
+             completed_by = NULL,
+             reopen_count = CASE WHEN is_completed THEN reopen_count + 1 ELSE reopen_count END,
+             updated_by = $3,
+             updated_at = NOW()
+         WHERE id = $4 AND is_archived = false`,
+        [targetColumnId, insertIndex, req.user.id, taskId]
+      );
+    } else {
+      await client.query(
+        `UPDATE tasks
+         SET column_id = $1, position = $2, updated_by = $3, updated_at = NOW()
+         WHERE id = $4 AND is_archived = false`,
+        [targetColumnId, insertIndex, req.user.id, taskId]
+      );
+    }
 
     for (let idx = 0; idx < orderedIds.length; idx += 1) {
       await client.query("UPDATE tasks SET position = $1 WHERE id = $2", [idx, orderedIds[idx]]);
@@ -816,6 +1245,7 @@ router.patch("/tasks/:id/move", async (req, res) => {
     }
 
     await client.query("COMMIT");
+    inTx = false;
 
     const { rows } = await query(
       `${TASK_SELECT_SQL} WHERE t.id = $1 GROUP BY t.id, cb.id, ab.id, ub.id, compb.id`,
@@ -824,7 +1254,7 @@ router.patch("/tasks/:id/move", async (req, res) => {
     const [formatted] = await formatTasksWithSubtasks(rows);
     res.json({ task: formatted });
   } catch (err) {
-    await client.query("ROLLBACK");
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Move task error:", err);
     res.status(500).json({ error: "Failed to move task." });
   } finally {
@@ -833,15 +1263,59 @@ router.patch("/tasks/:id/move", async (req, res) => {
 });
 
 router.delete("/tasks/:id", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
-    const { rowCount } = await query("DELETE FROM tasks WHERE id = $1", [req.params.id]);
-    if (rowCount === 0) {
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: taskRows } = await client.query(
+      `SELECT t.id, t.board_id, t.column_id, t.title, t.is_archived, t.is_completed, t.created_by,
+              c.is_done_col
+       FROM tasks t
+       LEFT JOIN columns c ON c.id = t.column_id
+       WHERE t.id = $1
+       FOR UPDATE OF t`,
+      [req.params.id]
+    );
+    if (taskRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Task not found." });
     }
+
+    const t = taskRows[0];
+    const lastCol = await getLastBoardColumn(client, t.board_id);
+    const isInDone = Boolean(t.is_done_col || (lastCol && t.column_id === lastCol.id));
+
+    if (req.user.role !== "admin") {
+      if (t.is_archived || t.is_completed || isInDone || t.created_by !== req.user.id) {
+        await client.query("ROLLBACK");
+        inTx = false;
+        return res.status(403).json({
+          error: "Only an admin can delete completed, Done, archived, or teammates' tickets."
+        });
+      }
+    }
+
+    await logActivity(client, {
+      taskId: null,
+      taskTitle: t.title,
+      userId: req.user.id,
+      action: "deleted",
+      details: t.is_completed || isInDone ? "Deleted completed/Done ticket" : null
+    });
+
+    await client.query("DELETE FROM tasks WHERE id = $1", [t.id]);
+    await client.query("COMMIT");
+    inTx = false;
     res.json({ ok: true });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Delete task error:", err);
     res.status(500).json({ error: "Failed to delete task." });
+  } finally {
+    client.release();
   }
 });
 
@@ -849,155 +1323,270 @@ router.delete("/tasks/:id", async (req, res) => {
 //  SUBTASKS
 // ============================================================
 router.post("/tasks/:taskId/subtasks", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const { taskId } = req.params;
     const title = String(req.body?.title || "").trim();
-    const assignedTo = req.body?.assigned_to ? Number(req.body.assigned_to) : null;
+    const hasAssigned = req.body?.assigned_to !== undefined && req.body?.assigned_to !== null && req.body?.assigned_to !== "";
+    const assignedTo = hasAssigned ? parsePositiveInt32(req.body.assigned_to) : null;
 
     if (!title) {
       return res.status(400).json({ error: "Subtask title is required." });
     }
+    if (hasAssigned && assignedTo === null) {
+      return res.status(400).json({ error: "Invalid subtask assignee ID." });
+    }
 
-    const { rows: taskRows } = await query(
-      "SELECT id, title FROM tasks WHERE id = $1 AND is_archived = false",
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: taskRows } = await client.query(
+      `SELECT t.id, t.board_id, t.column_id, t.title, t.is_completed, c.is_done_col
+       FROM tasks t
+       LEFT JOIN columns c ON c.id = t.column_id
+       WHERE t.id = $1 AND t.is_archived = false
+       FOR UPDATE OF t`,
       [taskId]
     );
     if (taskRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Parent task not found." });
     }
 
+    const parent = taskRows[0];
+    const lastCol = await getLastBoardColumn(client, parent.board_id);
+    const parentInDone = Boolean(parent.is_done_col || (lastCol && parent.column_id === lastCol.id));
+    if ((parentInDone || parent.is_completed) && req.user.role !== "admin") {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(403).json({ error: "Only an admin can add subtasks after a ticket is in Done." });
+    }
+
     if (assignedTo !== null) {
-      const { rows: assigneeRows } = await query(
+      const { rows: assigneeRows } = await client.query(
         "SELECT id FROM users WHERE id = $1 AND is_active = true",
         [assignedTo]
       );
       if (assigneeRows.length === 0) {
+        await client.query("ROLLBACK");
+        inTx = false;
         return res.status(400).json({ error: "Selected assignee is not an active team member." });
       }
     }
 
-    const { rows: maxRows } = await query(
+    const { rows: maxRows } = await client.query(
       "SELECT COALESCE(MAX(position), -1) AS max_pos FROM subtasks WHERE task_id = $1",
       [taskId]
     );
     const nextPos = Number(maxRows[0].max_pos) + 1;
     const subId = genId("sub");
 
-    await query(
+    await client.query(
       `INSERT INTO subtasks (id, task_id, title, position, assigned_to, created_by, updated_by)
        VALUES ($1, $2, $3, $4, $5, $6, $6)`,
       [subId, taskId, title.slice(0, 120), nextPos, assignedTo, req.user.id]
     );
-    await query("UPDATE tasks SET updated_by = $1, updated_at = NOW() WHERE id = $2", [req.user.id, taskId]);
-    await logActivity(
-      { query },
-      {
-        taskId,
-        taskTitle: taskRows[0].title,
-        userId: req.user.id,
-        action: "subtask_added",
-        details: title.slice(0, 120)
-      }
-    );
+    await client.query("UPDATE tasks SET updated_by = $1, updated_at = NOW() WHERE id = $2", [req.user.id, taskId]);
+    await logActivity(client, {
+      taskId,
+      taskTitle: parent.title,
+      userId: req.user.id,
+      action: "subtask_added",
+      details: title.slice(0, 120)
+    });
+
+    await client.query("COMMIT");
+    inTx = false;
 
     const subMap = await fetchSubtasksMap([taskId]);
     res.status(201).json({ subtasks: subMap.get(taskId) || [] });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Create subtask error:", err);
     res.status(500).json({ error: "Failed to create subtask." });
+  } finally {
+    client.release();
   }
 });
 
 router.patch("/subtasks/:id", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const subId = req.params.id;
-    const { rows: existingRows } = await query(
-      `SELECT s.id, s.task_id, s.title, s.is_done, s.assigned_to, t.title AS parent_title, t.is_archived
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: existingRows } = await client.query(
+      `SELECT s.id, s.task_id, s.title, s.is_done, s.assigned_to,
+              t.board_id, t.column_id, t.title AS parent_title, t.is_archived, t.is_completed,
+              c.is_done_col
        FROM subtasks s
        JOIN tasks t ON t.id = s.task_id
-       WHERE s.id = $1`,
+       LEFT JOIN columns c ON c.id = t.column_id
+       WHERE s.id = $1
+       FOR UPDATE OF s, t`,
       [subId]
     );
     if (existingRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Subtask not found." });
     }
 
     const cur = existingRows[0];
     if (cur.is_archived) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(400).json({ error: "Cannot modify subtasks of an archived task." });
     }
+
+    const lastCol = await getLastBoardColumn(client, cur.board_id);
+    const parentInDone = Boolean(cur.is_done_col || (lastCol && cur.column_id === lastCol.id));
+    if ((parentInDone || cur.is_completed) && req.user.role !== "admin") {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(403).json({ error: "Only an admin can modify subtasks after a ticket is in Done." });
+    }
+
     const nextTitle = req.body?.title !== undefined ? String(req.body.title).trim() : cur.title;
     if (!nextTitle) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(400).json({ error: "Subtask title cannot be empty." });
     }
     const nextDone = req.body?.is_done !== undefined ? Boolean(req.body.is_done) : cur.is_done;
-    const nextAssigned =
-      req.body?.assigned_to !== undefined
-        ? (req.body.assigned_to ? Number(req.body.assigned_to) : null)
-        : cur.assigned_to;
+    let nextAssigned = cur.assigned_to;
+    if (req.body?.assigned_to !== undefined) {
+      if (req.body.assigned_to === null || req.body.assigned_to === "") {
+        nextAssigned = null;
+      } else {
+        const parsedAssigned = parsePositiveInt32(req.body.assigned_to);
+        if (parsedAssigned === null) {
+          await client.query("ROLLBACK");
+          inTx = false;
+          return res.status(400).json({ error: "Invalid subtask assignee ID." });
+        }
+        nextAssigned = parsedAssigned;
+      }
+    }
+
+    // Prevent 2-step uncheck + reassign + recheck theft of completed subtasks
+    if (cur.is_done && nextAssigned !== cur.assigned_to && req.user.role !== "admin") {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(403).json({ error: "Only an admin can reassign an already-completed subtask." });
+    }
 
     if (nextAssigned !== null && nextAssigned !== cur.assigned_to) {
-      const { rows: assigneeRows } = await query(
+      const { rows: assigneeRows } = await client.query(
         "SELECT id FROM users WHERE id = $1 AND is_active = true",
         [nextAssigned]
       );
       if (assigneeRows.length === 0) {
+        await client.query("ROLLBACK");
+        inTx = false;
         return res.status(400).json({ error: "Selected assignee is not an active team member." });
       }
     }
 
-    await query(
+    await client.query(
       `UPDATE subtasks
        SET title = $1, is_done = $2, assigned_to = $3, updated_by = $4, updated_at = NOW()
        WHERE id = $5`,
       [nextTitle.slice(0, 120), nextDone, nextAssigned, req.user.id, subId]
     );
-    await query("UPDATE tasks SET updated_by = $1, updated_at = NOW() WHERE id = $2", [req.user.id, cur.task_id]);
+    await client.query("UPDATE tasks SET updated_by = $1, updated_at = NOW() WHERE id = $2", [req.user.id, cur.task_id]);
 
     if (req.body?.is_done !== undefined && nextDone !== cur.is_done) {
-      await logActivity(
-        { query },
-        {
-          taskId: cur.task_id,
-          taskTitle: cur.parent_title,
-          userId: req.user.id,
-          action: "subtask_toggled",
-          details: `${nextDone ? "Completed" : "Reopened"}: ${nextTitle}`
-        }
-      );
+      await logActivity(client, {
+        taskId: cur.task_id,
+        taskTitle: cur.parent_title,
+        userId: req.user.id,
+        action: "subtask_toggled",
+        details: `${nextDone ? "Completed" : "Reopened"}: ${nextTitle}`
+      });
     }
+
+    await client.query("COMMIT");
+    inTx = false;
 
     const subMap = await fetchSubtasksMap([cur.task_id]);
     res.json({ subtasks: subMap.get(cur.task_id) || [] });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Update subtask error:", err);
     res.status(500).json({ error: "Failed to update subtask." });
+  } finally {
+    client.release();
   }
 });
 
 router.delete("/subtasks/:id", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
-    const { rows: checkRows } = await query(
-      `SELECT s.id, s.task_id, t.is_archived
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: checkRows } = await client.query(
+      `SELECT s.id, s.task_id, s.title, s.is_done, s.assigned_to, s.created_by,
+              t.board_id, t.column_id, t.title AS parent_title, t.is_archived, t.is_completed,
+              c.is_done_col
        FROM subtasks s
        JOIN tasks t ON t.id = s.task_id
-       WHERE s.id = $1`,
+       LEFT JOIN columns c ON c.id = t.column_id
+       WHERE s.id = $1
+       FOR UPDATE OF s, t`,
       [req.params.id]
     );
     if (checkRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Subtask not found." });
     }
-    if (checkRows[0].is_archived) {
+    const cur = checkRows[0];
+    if (cur.is_archived) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(400).json({ error: "Cannot delete subtasks of an archived task." });
     }
-    const taskId = checkRows[0].task_id;
-    await query("DELETE FROM subtasks WHERE id = $1", [req.params.id]);
-    await query("UPDATE tasks SET updated_by = $1, updated_at = NOW() WHERE id = $2", [req.user.id, taskId]);
-    const subMap = await fetchSubtasksMap([taskId]);
-    res.json({ subtasks: subMap.get(taskId) || [] });
+
+    const lastCol = await getLastBoardColumn(client, cur.board_id);
+    const parentInDone = Boolean(cur.is_done_col || (lastCol && cur.column_id === lastCol.id));
+    if (req.user.role !== "admin") {
+      if (parentInDone || cur.is_completed || cur.is_done || (cur.assigned_to && cur.assigned_to !== req.user.id)) {
+        await client.query("ROLLBACK");
+        inTx = false;
+        return res.status(403).json({
+          error: "Only an admin can delete completed subtasks, Done-ticket subtasks, or subtasks assigned to others."
+        });
+      }
+    }
+
+    await client.query("DELETE FROM subtasks WHERE id = $1", [req.params.id]);
+    await client.query("UPDATE tasks SET updated_by = $1, updated_at = NOW() WHERE id = $2", [req.user.id, cur.task_id]);
+    await logActivity(client, {
+      taskId: cur.task_id,
+      taskTitle: cur.parent_title,
+      userId: req.user.id,
+      action: "deleted",
+      details: `Deleted subtask: ${cur.title}`
+    });
+
+    await client.query("COMMIT");
+    inTx = false;
+
+    const subMap = await fetchSubtasksMap([cur.task_id]);
+    res.json({ subtasks: subMap.get(cur.task_id) || [] });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Delete subtask error:", err);
     res.status(500).json({ error: "Failed to delete subtask." });
+  } finally {
+    client.release();
   }
 });
 
@@ -1006,7 +1595,7 @@ router.delete("/subtasks/:id", async (req, res) => {
 // ============================================================
 router.get("/timeline", async (req, res) => {
   try {
-    const userId = req.query.userId ? Number(req.query.userId) : null;
+    const userId = req.query.userId ? parsePositiveInt32(req.query.userId) : null;
     const action = req.query.action ? String(req.query.action).trim() : null;
     const rawLimit = Number(req.query.limit) || 100;
     const limit = Math.min(Math.max(rawLimit, 1), 250);
@@ -1015,7 +1604,7 @@ router.get("/timeline", async (req, res) => {
     const params = [];
     let idx = 1;
 
-    if (userId && Number.isInteger(userId)) {
+    if (userId !== null) {
       conditions.push(`a.user_id = $${idx++}`);
       params.push(userId);
     }
@@ -1051,11 +1640,22 @@ router.get("/timeline", async (req, res) => {
 //  ARCHIVE
 // ============================================================
 router.post("/board/clear-done", async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const board = await getBoard();
-    const { rows: archivedRows } = await query(
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: archivedRows } = await client.query(
       `UPDATE tasks t
-       SET is_archived = true, archived_at = NOW(), updated_by = $1, updated_at = NOW()
+       SET is_completed = true,
+           completed_at = COALESCE(t.completed_at, t.entered_done_at, NOW()),
+           completed_by = COALESCE(t.completed_by, $1::int),
+           is_archived = true,
+           archived_at = NOW(),
+           updated_by = $1,
+           updated_at = NOW()
        FROM columns c
        WHERE t.column_id = c.id
          AND t.board_id = $2
@@ -1065,22 +1665,24 @@ router.post("/board/clear-done", async (req, res) => {
       [req.user.id, board.id]
     );
     for (const r of archivedRows) {
-      await logActivity(
-        { query },
-        {
-          taskId: r.id,
-          taskTitle: r.title,
-          fromColName: r.col_name,
-          toColName: "Archive",
-          userId: req.user.id,
-          action: "archived"
-        }
-      );
+      await logActivity(client, {
+        taskId: r.id,
+        taskTitle: r.title,
+        fromColName: r.col_name,
+        toColName: "Archive",
+        userId: req.user.id,
+        action: "archived"
+      });
     }
+    await client.query("COMMIT");
+    inTx = false;
     res.json({ archivedCount: archivedRows.length });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Clear done error:", err);
     res.status(500).json({ error: "Failed to clear done tasks." });
+  } finally {
+    client.release();
   }
 });
 
@@ -1089,9 +1691,9 @@ router.get("/archive", async (_req, res) => {
     const board = await getBoard();
     const { rows } = await query(
       `${TASK_SELECT_SQL}
-       WHERE t.board_id = $1 AND t.is_archived = true
+       WHERE t.board_id = $1 AND (t.is_archived = true OR t.is_completed = true)
        GROUP BY t.id, cb.id, ab.id, ub.id, compb.id
-       ORDER BY t.archived_at DESC NULLS LAST`,
+       ORDER BY COALESCE(t.archived_at, t.completed_at, t.updated_at) DESC NULLS LAST`,
       [board.id]
     );
     res.json({ archive: await formatTasksWithSubtasks(rows) });
@@ -1101,90 +1703,169 @@ router.get("/archive", async (_req, res) => {
   }
 });
 
-router.post("/archive/:id/restore", async (req, res) => {
+router.post("/archive/:id/restore", requireAdmin, async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const taskId = req.params.id;
     const board = await getBoard();
-    const { rows: taskRows } = await query(
-      "SELECT id, title, column_id FROM tasks WHERE id = $1 AND is_archived = true",
-      [taskId]
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: taskRows } = await client.query(
+      `SELECT id, title, column_id, is_completed
+       FROM tasks
+       WHERE id = $1 AND board_id = $2 AND (is_archived = true OR is_completed = true)
+       FOR UPDATE`,
+      [taskId, board.id]
     );
     if (taskRows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
       return res.status(404).json({ error: "Archived task not found." });
     }
 
-    let targetColId = taskRows[0].column_id;
-    let targetColName = null;
-    if (targetColId) {
-      const { rows: colRows } = await query("SELECT id, name FROM columns WHERE id = $1", [targetColId]);
-      if (colRows.length > 0) {
-        targetColName = colRows[0].name;
-      } else {
-        targetColId = null;
-      }
-    }
-    if (!targetColId) {
-      const { rows: fallbackCols } = await query(
-        "SELECT id, name FROM columns WHERE board_id = $1 ORDER BY position ASC LIMIT 1",
-        [board.id]
-      );
-      if (fallbackCols.length === 0) {
-        return res.status(400).json({ error: "No columns exist to restore this task into." });
-      }
-      targetColId = fallbackCols[0].id;
-      targetColName = fallbackCols[0].name;
+    const { rows: boardCols } = await client.query(
+      `SELECT id, name, is_done_col
+       FROM columns
+       WHERE board_id = $1
+       ORDER BY position ASC, id ASC
+       FOR SHARE`,
+      [board.id]
+    );
+    if (boardCols.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(400).json({ error: "No columns exist to restore this task into." });
     }
 
-    await query(
+    const lastCol = boardCols[boardCols.length - 1];
+    const nonDoneCols = boardCols.filter((c) => !c.is_done_col && c.id !== lastCol.id);
+
+    // Never restore back into Done; restore to prior non-Done column or first active column
+    let targetCol = boardCols.find(
+      (c) => c.id === taskRows[0].column_id && !c.is_done_col && c.id !== lastCol.id
+    );
+    if (!targetCol) {
+      targetCol = nonDoneCols[0] || boardCols[0];
+    }
+
+    const { rows: maxPosRows } = await client.query(
+      "SELECT COALESCE(MAX(position), -1) AS max_pos FROM tasks WHERE column_id = $1 AND is_archived = false",
+      [targetCol.id]
+    );
+    const nextPos = Number(maxPosRows[0].max_pos) + 1;
+
+    await client.query(
       `UPDATE tasks
        SET is_archived = false,
            archived_at = NULL,
            is_completed = false,
            completed_at = NULL,
            completed_by = NULL,
+           entered_done_at = NULL,
+           entered_done_by = NULL,
+           reopen_count = reopen_count + 1,
            column_id = $1,
-           updated_by = $2,
+           position = $2,
+           updated_by = $3,
            updated_at = NOW()
-       WHERE id = $3`,
-      [targetColId, req.user.id, taskId]
+       WHERE id = $4 AND (is_archived = true OR is_completed = true)`,
+      [targetCol.id, nextPos, req.user.id, taskId]
     );
-    await logActivity(
-      { query },
-      {
-        taskId,
-        taskTitle: taskRows[0].title,
-        fromColName: "Archive",
-        toColName: targetColName,
-        userId: req.user.id,
-        action: "moved"
-      }
-    );
+    await logActivity(client, {
+      taskId,
+      taskTitle: taskRows[0].title,
+      fromColName: "Archive",
+      toColName: targetCol.name,
+      userId: req.user.id,
+      action: "reopened"
+    });
 
-    res.json({ ok: true, columnName: targetColName });
+    await client.query("COMMIT");
+    inTx = false;
+    res.json({ ok: true, columnName: targetCol.name });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Restore archive item error:", err);
     res.status(500).json({ error: "Failed to restore archived task." });
+  } finally {
+    client.release();
   }
 });
 
-router.delete("/archive/:id", async (req, res) => {
+router.delete("/archive/:id", requireAdmin, async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
-    await query("DELETE FROM tasks WHERE id = $1 AND is_archived = true", [req.params.id]);
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows } = await client.query(
+      `DELETE FROM tasks
+       WHERE id = $1 AND (is_archived = true OR is_completed = true)
+       RETURNING id, title, is_completed`,
+      [req.params.id]
+    );
+    if (rows.length === 0) {
+      await client.query("ROLLBACK");
+      inTx = false;
+      return res.status(404).json({ error: "Archived task not found." });
+    }
+
+    await logActivity(client, {
+      taskId: null,
+      taskTitle: rows[0].title,
+      fromColName: "Archive",
+      userId: req.user.id,
+      action: "deleted",
+      details: rows[0].is_completed ? "Deleted archived completed ticket" : "Deleted archived ticket"
+    });
+
+    await client.query("COMMIT");
+    inTx = false;
     res.json({ ok: true });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Delete archive item error:", err);
     res.status(500).json({ error: "Failed to delete archived task." });
+  } finally {
+    client.release();
   }
 });
 
-router.delete("/archive", requireAdmin, async (_req, res) => {
+router.delete("/archive", requireAdmin, async (req, res) => {
+  const client = await getPool().connect();
+  let inTx = false;
   try {
     const board = await getBoard();
-    await query("DELETE FROM tasks WHERE board_id = $1 AND is_archived = true", [board.id]);
-    res.json({ ok: true });
+    await client.query("BEGIN");
+    inTx = true;
+
+    const { rows: deletedRows } = await client.query(
+      "DELETE FROM tasks WHERE board_id = $1 AND (is_archived = true OR is_completed = true) RETURNING id, title",
+      [board.id]
+    );
+    if (deletedRows.length > 0) {
+      await logActivity(client, {
+        taskId: null,
+        taskTitle: `Cleared archive (${deletedRows.length} ticket(s))`,
+        fromColName: "Archive",
+        userId: req.user.id,
+        action: "deleted",
+        details: `Admin cleared ${deletedRows.length} archived ticket(s)`
+      });
+    }
+
+    await client.query("COMMIT");
+    inTx = false;
+    res.json({ ok: true, deletedCount: deletedRows.length });
   } catch (err) {
+    if (inTx) await client.query("ROLLBACK").catch(() => {});
     console.error("Clear archive error:", err);
     res.status(500).json({ error: "Failed to clear archive." });
+  } finally {
+    client.release();
   }
 });
 
@@ -1227,8 +1908,8 @@ router.post("/tags", async (req, res) => {
 
 router.delete("/tags/:id", async (req, res) => {
   try {
-    const tagId = Number(req.params.id);
-    if (!Number.isInteger(tagId)) {
+    const tagId = parsePositiveInt32(req.params.id);
+    if (tagId === null) {
       return res.status(400).json({ error: "Invalid tag ID." });
     }
     await query("DELETE FROM tags WHERE id = $1", [tagId]);
@@ -1339,7 +2020,7 @@ router.post("/notes/:id/read", async (req, res) => {
     await client.query("BEGIN");
 
     const { rows: noteRows } = await client.query(
-      "SELECT id, tag, content FROM board_notes WHERE id = $1",
+      "SELECT id, tag, content FROM board_notes WHERE id = $1 FOR UPDATE",
       [noteId]
     );
     if (noteRows.length === 0) {

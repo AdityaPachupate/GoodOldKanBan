@@ -3,6 +3,7 @@ async function request(path, options = {}) {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
+      "X-Requested-With": "GoodOldKanBan",
       ...(options.headers || {})
     },
     ...options
@@ -148,5 +149,36 @@ export const api = {
   markNoteRead: (id) =>
     request(`/api/notes/${id}/read`, { method: "POST" }),
   deleteNote: (id) =>
-    request(`/api/notes/${id}`, { method: "DELETE" })
+    request(`/api/notes/${id}`, { method: "DELETE" }),
+
+  // Leaderboard
+  getLeaderboard: () => request("/api/leaderboard"),
+  setLeaderboardVisibility: (isPublic) =>
+    request("/api/leaderboard/visibility", {
+      method: "PATCH",
+      body: JSON.stringify({ leaderboard_public: Boolean(isPublic) })
+    }),
+  saveLeaderboardGitHub: (repoUrl, branch = "") =>
+    request("/api/leaderboard/github", {
+      method: "POST",
+      body: JSON.stringify({ repoUrl, branch })
+    }),
+  requestLeaderboardGitHub: (repoUrl, branch = "") =>
+    request("/api/leaderboard/github/requests", {
+      method: "POST",
+      body: JSON.stringify({ repoUrl, branch })
+    }),
+  approveLeaderboardGitHubRequest: (id) =>
+    request(`/api/leaderboard/github/requests/${id}/approve`, { method: "POST" }),
+  rejectLeaderboardGitHubRequest: (id, note = "") =>
+    request(`/api/leaderboard/github/requests/${id}/reject`, {
+      method: "POST",
+      body: JSON.stringify({ note })
+    }),
+  cancelLeaderboardGitHubRequest: (id) =>
+    request(`/api/leaderboard/github/requests/${id}`, { method: "DELETE" }),
+  syncLeaderboardGitHub: () =>
+    request("/api/leaderboard/github/sync", { method: "POST" }),
+  getPublicLeaderboardStatus: () => request("/api/public/leaderboard/status"),
+  getPublicLeaderboard: () => request("/api/public/leaderboard")
 };

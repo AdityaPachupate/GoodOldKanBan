@@ -6,6 +6,7 @@ export default function EditTaskModal({
   columns,
   tags,
   users,
+  currentUser,
   onSave,
   onSubtasksChanged,
   onClose
@@ -32,6 +33,44 @@ export default function EditTaskModal({
   const [subBusyId, setSubBusyId] = useState(null);
   const [subError, setSubError] = useState("");
 
+  const lastColumn = columns.length > 0 ? columns[columns.length - 1] : null;
+  const isInLastColumn = Boolean(lastColumn && columnId === lastColumn.id);
+  const wasInitiallyInDone = Boolean(
+    lastColumn && (task.column_id === lastColumn.id || columns.find((c) => c.id === task.column_id)?.is_done_col)
+  );
+  const isAdmin = currentUser?.role === "admin";
+  const assigneesLocked = (wasInitiallyInDone || Boolean(task.is_completed)) && !isAdmin;
+
+  const creditPreview = (() => {
+    const byId = new Map();
+    const userById = new Map();
+    for (const u of users) userById.set(u.id, u);
+    for (const u of initialAssignees) {
+      if (!userById.has(u.id)) userById.set(u.id, u);
+    }
+    for (const uid of selectedAssigneeIds) {
+      const u = userById.get(uid);
+      if (u) byId.set(uid, { user: u, weight: 1 });
+    }
+    for (const sub of subtasks) {
+      if (sub?.is_done && sub.assigned_to?.id) {
+        if (!byId.has(sub.assigned_to.id)) {
+          byId.set(sub.assigned_to.id, { user: sub.assigned_to, weight: 0 });
+        }
+        byId.get(sub.assigned_to.id).weight += 1;
+      }
+    }
+    const items = [...byId.values()];
+    const total = items.reduce((sum, item) => sum + item.weight, 0);
+    if (total <= 0) return [];
+    return items
+      .map((item) => ({
+        user: item.user,
+        pct: Math.round((item.weight / total) * 100)
+      }))
+      .sort((a, b) => b.pct - a.pct);
+  })();
+
   function toggleTag(tagName) {
     setSelectedTags((prev) =>
       prev.includes(tagName) ? prev.filter((t) => t !== tagName) : [...prev, tagName]
@@ -50,14 +89,17 @@ export default function EditTaskModal({
     if (!trimmed) return;
     setSaving(true);
     try {
-      await onSave(task.id, {
+      const payload = {
         title: trimmed,
         column_id: columnId,
         priority: priority ? Number(priority) : null,
-        assignee_ids: selectedAssigneeIds,
         tags: selectedTags,
         is_completed: isCompleted
-      });
+      };
+      if (!assigneesLocked) {
+        payload.assignee_ids = selectedAssigneeIds;
+      }
+      await onSave(task.id, payload);
       onClose();
     } finally {
       setSaving(false);
@@ -149,7 +191,14 @@ export default function EditTaskModal({
                 <select
                   className="retro-input"
                   value={columnId}
-                  onChange={(e) => setColumnId(e.target.value)}
+                  disabled={assigneesLocked}
+                  onChange={(e) => {
+                    const nextColId = e.target.value;
+                    setColumnId(nextColId);
+                    if (lastColumn && nextColId !== lastColumn.id) {
+                      setIsCompleted(false);
+                    }
+                  }}
                 >
                   {columns.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -174,7 +223,7 @@ export default function EditTaskModal({
               </div>
               <div style={{ flex: 1 }}>
                 <label style={{ display: "block", fontWeight: "bold", fontSize: 12, marginBottom: 2 }}>
-                  Assignees ({selectedAssigneeIds.length}):
+                  Assignees ({selectedAssigneeIds.length}){assigneesLocked ? " (locked in Done)" : ""}:
                 </label>
                 <div
                   style={{
@@ -207,6 +256,7 @@ export default function EditTaskModal({
                         <input
                           type="checkbox"
                           checked={selectedAssigneeIds.includes(u.id)}
+                          disabled={assigneesLocked}
                           onChange={() => toggleAssignee(u.id)}
                           style={{ margin: 0 }}
                         />
@@ -230,6 +280,7 @@ export default function EditTaskModal({
                       <input
                         type="checkbox"
                         checked={selectedAssigneeIds.includes(u.id)}
+                        disabled={assigneesLocked}
                         onChange={() => toggleAssignee(u.id)}
                         style={{ margin: 0 }}
                       />
@@ -290,17 +341,30 @@ export default function EditTaskModal({
                   gap: 5,
                   fontSize: 12,
                   fontWeight: "bold",
-                  color: isCompleted ? "#1f6f1f" : "#003366",
-                  cursor: "pointer"
+                  color:
+                    !isInLastColumn && !isCompleted
+                      ? "#777777"
+                      : isCompleted
+                        ? "#1f6f1f"
+                        : "#003366",
+                  cursor: !isInLastColumn && !isCompleted ? "not-allowed" : "pointer"
                 }}
+                title={
+                  !isInLastColumn && !isCompleted
+                    ? `Move ticket to "${lastColumn?.name || "the last column"}" to mark as completed`
+                    : ""
+                }
               >
                 <input
                   type="checkbox"
                   checked={isCompleted}
+                  disabled={!isInLastColumn && !isCompleted}
                   onChange={(e) => setIsCompleted(e.target.checked)}
                   style={{ margin: 0 }}
                 />
-                ✓ Mark ticket as completed (archives ticket)
+                {isInLastColumn || isCompleted
+                  ? "✓ Mark ticket as completed (archives ticket)"
+                  : `✓ Mark ticket as completed (only in "${lastColumn?.name || "last column"}")`}
               </label>
               <div style={{ display: "flex", gap: 6 }}>
                 <button type="submit" className="btn btn-green" disabled={saving}>
@@ -311,6 +375,36 @@ export default function EditTaskModal({
                 </button>
               </div>
             </div>
+            {(isInLastColumn || isCompleted) && (
+              <div
+                style={{
+                  fontSize: 11,
+                  padding: "4px 6px",
+                  marginBottom: 8,
+                  border: creditPreview.length === 0 ? "1px solid #cc8800" : "1px solid #99bbdd",
+                  background: creditPreview.length === 0 ? "#fff8e6" : "#f3f9ff",
+                  color: creditPreview.length === 0 ? "#7a4400" : "#003366"
+                }}
+              >
+                {creditPreview.length === 0 ? (
+                  <>
+                    ⚠ <strong>No worker assigned:</strong> completing sends to Archive with{" "}
+                    <strong>0</strong> leaderboard credit unless an assignee or completed subtask
+                    owner is set.
+                  </>
+                ) : creditPreview.length === 1 ? (
+                  <>
+                    🏆 <strong>Credit goes to @{creditPreview[0].user.username}</strong> (100% —
+                    even if a teammate clicks Complete).
+                  </>
+                ) : (
+                  <>
+                    🤝 <strong>Multi-person split:</strong>{" "}
+                    {creditPreview.map((c) => `@${c.user.username} (${c.pct}%)`).join(", ")}.
+                  </>
+                )}
+              </div>
+            )}
           </form>
 
           {/* SUBTASKS SECTION (persists immediately) */}
@@ -348,9 +442,9 @@ export default function EditTaskModal({
                     <input
                       type="checkbox"
                       checked={sub.is_done}
-                      disabled={subBusyId === sub.id}
+                      disabled={subBusyId === sub.id || assigneesLocked}
                       onChange={() => handleToggleSubtask(sub)}
-                      style={{ margin: 0, cursor: "pointer" }}
+                      style={{ margin: 0, cursor: assigneesLocked ? "not-allowed" : "pointer" }}
                     />
                     <span
                       style={{
@@ -372,51 +466,55 @@ export default function EditTaskModal({
                         @{sub.assigned_to.username}
                       </span>
                     )}
-                    <button
-                      type="button"
-                      className="task-delete"
-                      disabled={subBusyId === sub.id}
-                      onClick={() => handleDeleteSubtask(sub.id)}
-                      title="Delete subtask"
-                    >
-                      [x]
-                    </button>
+                    {!assigneesLocked && (!sub.is_done || isAdmin) && (
+                      <button
+                        type="button"
+                        className="task-delete"
+                        disabled={subBusyId === sub.id}
+                        onClick={() => handleDeleteSubtask(sub.id)}
+                        title="Delete subtask"
+                      >
+                        [x]
+                      </button>
+                    )}
                   </div>
                 ))
               )}
             </div>
 
-            <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 4 }}>
-              <input
-                type="text"
-                className="retro-input"
-                style={{ flex: 2 }}
-                value={newSubTitle}
-                onChange={(e) => setNewSubTitle(e.target.value)}
-                placeholder="Add subtask..."
-                maxLength={120}
-              />
-              <select
-                className="retro-input"
-                style={{ flex: 1 }}
-                value={newSubAssignee}
-                onChange={(e) => setNewSubAssignee(e.target.value)}
-              >
-                <option value="">Assignee</option>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    @{u.username}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="btn btn-blue"
-                disabled={subBusyId === "adding"}
-              >
-                + Add
-              </button>
-            </form>
+            {!assigneesLocked && (
+              <form onSubmit={handleAddSubtask} style={{ display: "flex", gap: 4 }}>
+                <input
+                  type="text"
+                  className="retro-input"
+                  style={{ flex: 2 }}
+                  value={newSubTitle}
+                  onChange={(e) => setNewSubTitle(e.target.value)}
+                  placeholder="Add subtask..."
+                  maxLength={120}
+                />
+                <select
+                  className="retro-input"
+                  style={{ flex: 1 }}
+                  value={newSubAssignee}
+                  onChange={(e) => setNewSubAssignee(e.target.value)}
+                >
+                  <option value="">Assignee</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      @{u.username}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="btn btn-blue"
+                  disabled={subBusyId === "adding"}
+                >
+                  + Add
+                </button>
+              </form>
+            )}
           </div>
 
           <div style={{ fontSize: 11, color: "#555", borderTop: "1px dotted #999", paddingTop: 6, marginTop: 8 }}>

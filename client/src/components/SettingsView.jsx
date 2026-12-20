@@ -12,6 +12,7 @@ export default function SettingsView({
 }) {
   const [displayName, setDisplayName] = useState(currentUser?.display_name || "");
   const [badgeColor, setBadgeColor] = useState(currentUser?.badge_color || "#cce0ff");
+  const [githubUsername, setGithubUsername] = useState(currentUser?.github_username || "");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -23,7 +24,8 @@ export default function SettingsView({
   useEffect(() => {
     setDisplayName(currentUser?.display_name || "");
     setBadgeColor(currentUser?.badge_color || "#cce0ff");
-  }, [currentUser?.display_name, currentUser?.badge_color]);
+    setGithubUsername(currentUser?.github_username || "");
+  }, [currentUser?.display_name, currentUser?.badge_color, currentUser?.github_username]);
 
   useEffect(() => {
     setTitle(settings.boardTitle || "GoodOld Kanban");
@@ -43,6 +45,9 @@ export default function SettingsView({
         display_name: trimmed,
         badge_color: badgeColor
       };
+      if (currentUser?.role === "admin") {
+        payload.github_username = githubUsername.trim();
+      }
       if (newPassword) {
         payload.current_password = currentPassword;
         payload.new_password = newPassword;
@@ -111,7 +116,7 @@ export default function SettingsView({
           </div>
 
           <div style={{ display: "flex", gap: 12, alignItems: "flex-end", flexWrap: "wrap", marginBottom: 12 }}>
-            <div style={{ flex: 1, minWidth: 200 }}>
+            <div style={{ flex: 1, minWidth: 180 }}>
               <label style={{ display: "block", fontWeight: "bold", marginBottom: 4 }}>
                 Display Name
               </label>
@@ -122,6 +127,21 @@ export default function SettingsView({
                 onChange={(e) => setDisplayName(e.target.value)}
                 maxLength={40}
                 required
+              />
+            </div>
+            <div style={{ flex: 1, minWidth: 160 }}>
+              <label style={{ display: "block", fontWeight: "bold", marginBottom: 4 }}>
+                GitHub Username {currentUser?.role === "admin" ? "(optional)" : "(managed by admin)"}
+              </label>
+              <input
+                type="text"
+                className="retro-input"
+                value={githubUsername}
+                onChange={(e) => setGithubUsername(e.target.value)}
+                disabled={currentUser?.role !== "admin"}
+                placeholder={currentUser?.role === "admin" ? "e.g. octocat" : "Not paired"}
+                maxLength={60}
+                style={currentUser?.role !== "admin" ? { background: "#eeeeee", color: "#555" } : undefined}
               />
             </div>
             <div>

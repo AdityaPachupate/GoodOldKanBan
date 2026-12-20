@@ -58,6 +58,7 @@ export default function NoteBoard({
   const [content, setContent] = useState("");
   const [filterTag, setFilterTag] = useState("all");
   const [submitting, setSubmitting] = useState(false);
+  const [readingNoteId, setReadingNoteId] = useState("");
 
   const counts = {
     all: notes.length,
@@ -275,9 +276,18 @@ export default function NoteBoard({
                       <button
                         type="button"
                         className="note-read-btn"
-                        onClick={() => onMarkNoteRead && onMarkNoteRead(note.id)}
+                        disabled={readingNoteId === note.id}
+                        onClick={async () => {
+                          if (!onMarkNoteRead || readingNoteId === note.id) return;
+                          setReadingNoteId(note.id);
+                          try {
+                            await onMarkNoteRead(note.id);
+                          } finally {
+                            setReadingNoteId("");
+                          }
+                        }}
                       >
-                        ✓ Mark as Read
+                        {readingNoteId === note.id ? "Marking..." : "✓ Mark as Read"}
                       </button>
                     )}
                     <span className="note-read-count">
