@@ -437,3 +437,534 @@ test("fetchBoardLeaders returns tied #1 ticket leaders and human commit leaders 
   const emptyLeaders = await fetchBoardLeaders(zeroQuery, { id: 1, github_stats: null });
   assert.deepEqual(emptyLeaders, { tickets: [], commits: [] });
 });
+
+function makeGitHubStatsFixture({
+  commits = 10,
+  qualityScoreAll = 45,
+  cursor = "cursor-1",
+  syncWarning = "Partial commit history due to GitHub rate limit."
+} = {}) {
+  return {
+    repo: {
+      full_name: "AdityaPachupate/GoodOldKanBan",
+      html_url: "https://github.com/AdityaPachupate/GoodOldKanBan",
+      is_private: false,
+      default_branch: "main",
+      tracked_branch: "main",
+      stargazers_count: 12
+    },
+    contributors: [
+      {
+        key: "user:adityapachupate",
+        login: "AdityaPachupate",
+        name: "Aditya",
+        avatar_url: "https://avatars.githubusercontent.com/u/1",
+        html_url: "https://github.com/AdityaPachupate",
+        type: "User",
+        is_bot: false,
+        commits,
+        commits_30d: commits,
+        commits_7d: 3,
+        valuable_commits: commits - 1,
+        valuable_commits_30d: commits - 1,
+        valuable_commits_7d: 3,
+        low_signal_commits: 1,
+        low_signal_commits_30d: 1,
+        low_signal_commits_7d: 0,
+        merged_prs: 2,
+        merged_prs_30d: 2,
+        merged_prs_7d: 1,
+        active_days_30d: 4,
+        active_days_7d: 2,
+        code_additions: 120,
+        code_deletions: 30,
+        quality_score_all: qualityScoreAll,
+        quality_score_30d: qualityScoreAll,
+        quality_score_7d: 18,
+        last_commit_message: "sensitive commit message"
+      }
+    ],
+    recent_commits: [
+      {
+        sha: "abc1234",
+        message: "internal commit message",
+        author_login: "AdityaPachupate",
+        quality: "valuable"
+      }
+    ],
+    commit_details_cache: {
+      abc1234def567890: { code_additions: 120, code_deletions: 30, is_low_signal: false }
+    },
+    _meta: {
+      schema_version: 3,
+      cursor
+    },
+    sync_warning: syncWarning,
+    total_commits: commits,
+    total_commits_human: commits,
+    contributors_truncated: false,
+    commits_window_capped: false,
+    branch_commits_capped: false
+  };
+}
+
+function createMockBoardServer({
+  boardOverrides = {},
+  snapshotRow = { teammates: [], summary: {}, recent_completed: [] },
+  fetchStatsFn = async () => makeGitHubStatsFixture(),
+  syncCooldownMs = 15_000,
+  onSnapshotSql
+} = {}) {
+  const boardState = {
+    id: 1,
+    title: "GoodOld Kanban",
+    wip_limit: 3,
+    github_repo: "",
+    github_branch: "",
+    github_stats: null,
+    github_synced_at: null,
+    github_config_version: 0,
+    leaderboard_public: true,
+    ...boardOverrides
+  };
+
+  const queryFn = async (sql, params = []) => {
+    if (sql.includes("FROM boards")) {
+      return { rows: [{ ...boardState }] };
+    }
+    if (sql.includes("FROM github_repo_requests r")) {
+      return { rows: [] };
+    }
+    if (sql.includes("WITH completed_raw AS")) {
+      if (onSnapshotSql) onSnapshotSql(sql, params);
+      return { rows: [snapshotRow] };
+    }
+    if (sql.includes("UPDATE boards") && sql.includes("SET github_stats = $1::jsonb")) {
+      if (
+        boardState.github_repo !== params[2] ||
+        boardState.github_branch !== params[3] ||
+        Number(boardState.github_config_version) !== Number(params[4])
+      ) {
+        return { rows: [] };
+      }
+      boardState.github_stats = JSON.parse(params[0]);
+      boardState.github_synced_at = new Date().toISOString();
+      return { rows: [{ ...boardState }] };
+    }
+    throw new Error(`Unexpected SQL: ${sql}`);
+  };
+
+  const authMiddleware = (req, _res, next) => {
+    req.user = { id: 1, username: "aditya", role: "admin" };
+    next();
+  };
+  const adminMiddleware = (req, res, next) => {
+    if (req.user?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    next();
+  };
+
+  return {
+    boardState,
+    start: () =>
+      startTestServer({
+        teamRouter: createLeaderboardRouter({
+          queryFn,
+          fetchStatsFn,
+          authMiddleware,
+          adminMiddleware,
+          syncCooldownMs
+        }),
+        publicRouter: createPublicLeaderboardRouter({ queryFn })
+      })
+  };
+}
+
+test("propagates shared_30d and shared_7d on team and public leaderboards and normalizes 3-way credited_users share_pct", async () => {
+  let capturedSnapshotSql = "";
+  const snapshotRow = {
+    teammates: [
+      {
+        id: 1,
+        username: "aditya",
+        display_name: "Aditya",
+        badge_color: "#ffddaa",
+        role: "admin",
+        is_active: true,
+        github_username: "AdityaPachupate",
+        completed_all: 6,
+        completed_30d: 4,
+        completed_7d: 2,
+        participated_all: 7,
+        participated_30d: 5,
+        participated_7d: 3,
+        shared_all: 3,
+        shared_30d: 2,
+        shared_7d: 1,
+        valuable_all: 5,
+        valuable_30d: 3,
+        valuable_7d: 2,
+        low_signal_all: 1,
+        low_signal_30d: 1,
+        low_signal_7d: 0,
+        quality_points_all: 20,
+        quality_points_30d: 14,
+        quality_points_7d: 8,
+        active_assigned: 1,
+        subtasks_done: 3,
+        last_completed_at: "2026-12-20T10:00:00.000Z"
+      },
+      {
+        id: 2,
+        username: "neha",
+        display_name: "Neha",
+        badge_color: "#ccffcc",
+        role: "member",
+        is_active: true,
+        github_username: "",
+        completed_all: 3,
+        completed_30d: 2,
+        completed_7d: 0,
+        participated_all: 4,
+        participated_30d: 2,
+        participated_7d: 0,
+        shared_all: 2,
+        shared_30d: 1,
+        shared_7d: 0,
+        valuable_all: 3,
+        valuable_30d: 2,
+        valuable_7d: 0,
+        low_signal_all: 0,
+        low_signal_30d: 0,
+        low_signal_7d: 0,
+        quality_points_all: 12,
+        quality_points_30d: 8,
+        quality_points_7d: 0,
+        active_assigned: 0,
+        subtasks_done: 1,
+        last_completed_at: "2026-12-05T10:00:00.000Z"
+      }
+    ],
+    summary: {
+      total_completed_all: 9,
+      total_completed_30d: 6,
+      total_completed_7d: 2,
+      total_valuable_all: 8,
+      total_valuable_30d: 5,
+      total_valuable_7d: 2,
+      total_low_signal_all: 1,
+      total_low_signal_30d: 1,
+      total_low_signal_7d: 0,
+      unattributed_completed_all: 0,
+      unattributed_completed_30d: 0,
+      unattributed_completed_7d: 0
+    },
+    recent_completed: [
+      {
+        id: 101,
+        title: "Ship 3-way collaborative endpoint",
+        effective_quality: "valuable",
+        quality_points: 5,
+        quality_reason: "P1",
+        marked_complete_by: { id: 1, username: "aditya", display_name: "Aditya" },
+        credited_users: [
+          {
+            id: 1,
+            username: "aditya",
+            display_name: "Aditya",
+            badge_color: "#ffddaa",
+            share_pct: 33,
+            exact_share: 1 / 3,
+            done_subtasks: 0,
+            is_card_assignee: true
+          },
+          {
+            id: 2,
+            username: "neha",
+            display_name: "Neha",
+            badge_color: "#ccffcc",
+            share_pct: 33,
+            exact_share: 1 / 3,
+            done_subtasks: 0,
+            is_card_assignee: true
+          },
+          {
+            id: 3,
+            username: "rahul",
+            display_name: "Rahul",
+            badge_color: "#cce0ff",
+            share_pct: 33,
+            exact_share: 1 / 3,
+            done_subtasks: 0,
+            is_card_assignee: true
+          }
+        ]
+      }
+    ]
+  };
+
+  const harness = createMockBoardServer({
+    snapshotRow,
+    onSnapshotSql: (sql) => {
+      capturedSnapshotSql = sql;
+    }
+  });
+  const srv = await harness.start();
+
+  try {
+    const teamRes = await fetch(`${srv.baseUrl}/api/leaderboard`);
+    assert.equal(teamRes.status, 200);
+    const teamData = await teamRes.json();
+
+    assert.match(capturedSnapshotSql, /\bshared_30d\b/i);
+    assert.match(capturedSnapshotSql, /\bshared_7d\b/i);
+
+    assert.equal(teamData.tickets.teammates[0].shared_all, 3);
+    assert.equal(teamData.tickets.teammates[0].shared_30d, 2);
+    assert.equal(teamData.tickets.teammates[0].shared_7d, 1);
+    assert.equal(teamData.tickets.teammates[1].shared_30d, 1);
+    assert.equal(teamData.tickets.teammates[1].shared_7d, 0);
+
+    const credited = teamData.tickets.recent_completed[0].credited_users;
+    assert.equal(credited.length, 3);
+    for (const contributor of credited) {
+      assert.equal("exact_share" in contributor, false);
+    }
+    assert.deepEqual(
+      credited.map((c) => c.share_pct),
+      [34, 33, 33]
+    );
+    assert.equal(
+      credited.reduce((sum, c) => sum + c.share_pct, 0),
+      100
+    );
+
+    const pubRes = await fetch(`${srv.baseUrl}/api/public/leaderboard`);
+    assert.equal(pubRes.status, 200);
+    const pubData = await pubRes.json();
+
+    assert.equal(pubData.tickets.teammates[0].shared_all, 3);
+    assert.equal(pubData.tickets.teammates[0].shared_30d, 2);
+    assert.equal(pubData.tickets.teammates[0].shared_7d, 1);
+    assert.equal(pubData.tickets.teammates[1].shared_30d, 1);
+    assert.equal(pubData.tickets.teammates[1].shared_7d, 0);
+    assert.equal("username" in pubData.tickets.teammates[0], false);
+    assert.equal("recent_completed" in pubData.tickets, false);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("strips _meta and commit_details_cache on /api/leaderboard and strips _meta and sync_warning on /api/public/leaderboard", async () => {
+  const harness = createMockBoardServer({
+    boardOverrides: {
+      github_repo: "https://github.com/AdityaPachupate/GoodOldKanBan",
+      github_branch: "main",
+      github_stats: makeGitHubStatsFixture({
+        commits: 14,
+        qualityScoreAll: 52,
+        cursor: "secret-cursor",
+        syncWarning: "Internal sync warning for team view only"
+      }),
+      github_synced_at: new Date().toISOString(),
+      github_config_version: 2,
+      leaderboard_public: true
+    }
+  });
+  const srv = await harness.start();
+
+  try {
+    const teamRes = await fetch(`${srv.baseUrl}/api/leaderboard`);
+    assert.equal(teamRes.status, 200);
+    const teamData = await teamRes.json();
+
+    assert.equal("_meta" in teamData.github.stats, false);
+    assert.equal("commit_details_cache" in teamData.github.stats, false);
+    assert.equal(teamData.github.stats.sync_warning, "Internal sync warning for team view only");
+    assert.equal(teamData.github.stats.total_commits, 14);
+
+    const pubRes = await fetch(`${srv.baseUrl}/api/public/leaderboard`);
+    assert.equal(pubRes.status, 200);
+    const pubData = await pubRes.json();
+
+    assert.equal("_meta" in pubData.github.stats, false);
+    assert.equal("commit_details_cache" in pubData.github.stats, false);
+    assert.equal("sync_warning" in pubData.github.stats, false);
+    assert.equal("recent_commits" in pubData.github.stats, false);
+    assert.equal("last_commit_message" in pubData.github.stats.contributors[0], false);
+    assert.equal(pubData.github.stats.total_commits, 14);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("POST /api/leaderboard/github/sync passes existingStats on re-sync and enforces manual vs 60s minimum auto cooldown", async () => {
+  async function postSync(baseUrl, body) {
+    const res = await fetch(`${baseUrl}/api/leaderboard/github/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    return { status: res.status, data: await res.json() };
+  }
+
+  async function withSyncServer({ syncCooldownMs = 15_000, syncedAgeMs = 20_000, initialStats, onFetch }, run) {
+    const fetchCalls = [];
+    const harness = createMockBoardServer({
+      syncCooldownMs,
+      boardOverrides: {
+        github_repo: "https://github.com/AdityaPachupate/GoodOldKanBan",
+        github_branch: "main",
+        github_stats: initialStats,
+        github_synced_at: new Date(Date.now() - syncedAgeMs).toISOString(),
+        github_config_version: 1
+      },
+      fetchStatsFn: async (params) => {
+        fetchCalls.push(params);
+        return onFetch(fetchCalls.length, params);
+      }
+    });
+    const srv = await harness.start();
+    try {
+      await run({ baseUrl: srv.baseUrl, fetchCalls, boardState: harness.boardState });
+    } finally {
+      await srv.close();
+    }
+  }
+
+  // 1. Fresh router with 20s-old sync & 15s syncCooldownMs:
+  //    { auto: true } hits 60s minimum cooldown -> cached: true without calling fetchStatsFn;
+  //    { auto: false } exceeds 15s cooldown -> calls fetchStatsFn with existingStats and updates stats;
+  //    immediate {} hits 15s manual cooldown -> cached: true;
+  //    subsequent re-sync after cooldown passes updated stats as existingStats.
+  {
+    const initialStats = makeGitHubStatsFixture({ commits: 10, qualityScoreAll: 45, cursor: "cursor-1" });
+    const updatedStats = makeGitHubStatsFixture({ commits: 18, qualityScoreAll: 62, cursor: "cursor-2" });
+    const thirdStats = makeGitHubStatsFixture({ commits: 21, qualityScoreAll: 70, cursor: "cursor-3" });
+
+    await withSyncServer(
+      {
+        syncCooldownMs: 15_000,
+        syncedAgeMs: 20_000,
+        initialStats,
+        onFetch: (callNum) => (callNum === 1 ? updatedStats : thirdStats)
+      },
+      async ({ baseUrl, fetchCalls, boardState }) => {
+        const autoRes = await postSync(baseUrl, { auto: true });
+        assert.equal(autoRes.status, 200);
+        assert.equal(autoRes.data.cached, true);
+        assert.equal(fetchCalls.length, 0);
+        assert.equal(autoRes.data.github.stats.total_commits, 10);
+
+        const manualRes = await postSync(baseUrl, { auto: false });
+        assert.equal(manualRes.status, 200);
+        assert.equal("cached" in manualRes.data, false);
+        assert.equal(fetchCalls.length, 1);
+        assert.equal(fetchCalls[0].owner, "AdityaPachupate");
+        assert.equal(fetchCalls[0].repo, "GoodOldKanBan");
+        assert.equal(fetchCalls[0].branch, "main");
+        assert.deepEqual(fetchCalls[0].existingStats, initialStats);
+        assert.deepEqual(fetchCalls[0].existingDetailsCache, initialStats.commit_details_cache);
+        assert.equal(manualRes.data.github.stats.total_commits, 18);
+        assert.equal(manualRes.data.github.stats.contributors[0].quality_score_all, 62);
+        assert.equal("_meta" in manualRes.data.github.stats, false);
+        assert.equal("commit_details_cache" in manualRes.data.github.stats, false);
+
+        const immediateEmptyRes = await postSync(baseUrl, {});
+        assert.equal(immediateEmptyRes.status, 200);
+        assert.equal(immediateEmptyRes.data.cached, true);
+        assert.equal(fetchCalls.length, 1);
+
+        // Simulate 20s passing after the first sync -> consecutive re-sync passes updatedStats as existingStats
+        boardState.github_synced_at = new Date(Date.now() - 20_000).toISOString();
+        const secondManualRes = await postSync(baseUrl, { auto: false });
+        assert.equal(secondManualRes.status, 200);
+        assert.equal("cached" in secondManualRes.data, false);
+        assert.equal(fetchCalls.length, 2);
+        assert.deepEqual(fetchCalls[1].existingStats, updatedStats);
+        assert.equal(secondManualRes.data.github.stats.total_commits, 21);
+      }
+    );
+  }
+
+  // 2. Fresh router with 20s-old sync & 15s syncCooldownMs:
+  //    {} (empty body) uses 15s manual syncCooldownMs -> calls fetchStatsFn with existingStats.
+  {
+    const initialStats = makeGitHubStatsFixture({ commits: 11, qualityScoreAll: 47, cursor: "cursor-a" });
+    const nextStats = makeGitHubStatsFixture({ commits: 19, qualityScoreAll: 65, cursor: "cursor-b" });
+
+    await withSyncServer(
+      {
+        syncCooldownMs: 15_000,
+        syncedAgeMs: 20_000,
+        initialStats,
+        onFetch: () => nextStats
+      },
+      async ({ baseUrl, fetchCalls }) => {
+        const emptyBodyRes = await postSync(baseUrl, {});
+        assert.equal(emptyBodyRes.status, 200);
+        assert.equal("cached" in emptyBodyRes.data, false);
+        assert.equal(fetchCalls.length, 1);
+        assert.deepEqual(fetchCalls[0].existingStats, initialStats);
+        assert.equal(emptyBodyRes.data.github.stats.total_commits, 19);
+
+        const immediateManualFalse = await postSync(baseUrl, { auto: false });
+        assert.equal(immediateManualFalse.status, 200);
+        assert.equal(immediateManualFalse.data.cached, true);
+        assert.equal(fetchCalls.length, 1);
+      }
+    );
+  }
+
+  // 3. Fresh router with 20s-old sync & 5s syncCooldownMs:
+  //    { auto: true } still enforces 60s minimum floor -> cached: true without calling fetchStatsFn.
+  {
+    const initialStats = makeGitHubStatsFixture({ commits: 7, qualityScoreAll: 30 });
+
+    await withSyncServer(
+      {
+        syncCooldownMs: 5_000,
+        syncedAgeMs: 20_000,
+        initialStats,
+        onFetch: () => initialStats
+      },
+      async ({ baseUrl, fetchCalls }) => {
+        const autoFloorRes = await postSync(baseUrl, { auto: true });
+        assert.equal(autoFloorRes.status, 200);
+        assert.equal(autoFloorRes.data.cached, true);
+        assert.equal(fetchCalls.length, 0);
+      }
+    );
+  }
+
+  // 4. Fresh router with 30s-old sync & 15s syncCooldownMs:
+  //    { auto: true } triggers 60s auto-sync cooldown floor -> cached: true;
+  //    { auto: "false" } (non-boolean string) does NOT trigger 60s floor -> uses 15s manual cooldown and syncs.
+  {
+    const initialStats = makeGitHubStatsFixture({ commits: 12, qualityScoreAll: 48, cursor: "cursor-str-1" });
+    const updatedStats = makeGitHubStatsFixture({ commits: 20, qualityScoreAll: 66, cursor: "cursor-str-2" });
+
+    await withSyncServer(
+      {
+        syncCooldownMs: 15_000,
+        syncedAgeMs: 30_000,
+        initialStats,
+        onFetch: () => updatedStats
+      },
+      async ({ baseUrl, fetchCalls }) => {
+        const autoTrueRes = await postSync(baseUrl, { auto: true });
+        assert.equal(autoTrueRes.status, 200);
+        assert.equal(autoTrueRes.data.cached, true);
+        assert.equal(fetchCalls.length, 0);
+
+        const autoStringFalseRes = await postSync(baseUrl, { auto: "false" });
+        assert.equal(autoStringFalseRes.status, 200);
+        assert.equal("cached" in autoStringFalseRes.data, false);
+        assert.equal(fetchCalls.length, 1);
+        assert.deepEqual(fetchCalls[0].existingStats, initialStats);
+        assert.equal(autoStringFalseRes.data.github.stats.total_commits, 20);
+      }
+    );
+  }
+});

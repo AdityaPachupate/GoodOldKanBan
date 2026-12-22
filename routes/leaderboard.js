@@ -59,6 +59,70 @@ async function fetchPendingRepoRequests(queryFn, boardId) {
   }));
 }
 
+function normalizeCreditedUserShares(creditedUsers) {
+  if (!Array.isArray(creditedUsers) || creditedUsers.length === 0) {
+    return [];
+  }
+
+  const hasExactShares = creditedUsers.every(
+    (u) => u && u.exact_share !== undefined && u.exact_share !== null && Number.isFinite(Number(u.exact_share))
+  );
+
+  if (!hasExactShares) {
+    return creditedUsers.map((u) => {
+      if (!u || typeof u !== "object") return u;
+      const { exact_share: _omitExact, ...rest } = u;
+      return rest;
+    });
+  }
+
+  const items = creditedUsers.map((u, index) => {
+    const raw = Math.max(0, Number(u.exact_share) * 100);
+    const base = Math.floor(raw + 1e-12);
+    const remainder = Math.max(0, raw - base);
+    const { exact_share: _omitExact, ...rest } = u;
+    return { index, raw, base, remainder, rest };
+  });
+
+  const hasPositiveShare = items.some((item) => item.raw > 0);
+  const sum = items.reduce((acc, item) => acc + item.base, 0);
+
+  if (hasPositiveShare && sum !== 100) {
+    if (sum < 100) {
+      const byDescRem = [...items].sort(
+        (a, b) => b.remainder - a.remainder || a.index - b.index
+      );
+      let deficit = 100 - sum;
+      for (let i = 0; i < byDescRem.length && deficit > 0; i += 1) {
+        byDescRem[i].base += 1;
+        deficit -= 1;
+      }
+    } else {
+      const byAscRem = [...items].sort(
+        (a, b) => a.remainder - b.remainder || b.index - a.index
+      );
+      let surplus = sum - 100;
+      for (let i = 0; i < byAscRem.length && surplus > 0; i += 1) {
+        if (byAscRem[i].base > 0) {
+          byAscRem[i].base -= 1;
+          surplus -= 1;
+        }
+      }
+    }
+  }
+
+  items.sort(
+    (a, b) =>
+      b.base - a.base ||
+      String(a.rest.display_name || "").localeCompare(String(b.rest.display_name || ""))
+  );
+
+  return items.map((item) => ({
+    ...item.rest,
+    share_pct: item.base
+  }));
+}
+
 async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true } = {}) {
   const { rows } = await queryFn(
     `WITH completed_raw AS (
@@ -241,6 +305,8 @@ async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true 
          COUNT(DISTINCT task_id) FILTER (WHERE done_at >= NOW() - INTERVAL '30 days')::int AS participated_30d,
          COUNT(DISTINCT task_id) FILTER (WHERE done_at >= NOW() - INTERVAL '7 days')::int AS participated_7d,
          COUNT(DISTINCT task_id) FILTER (WHERE contributor_count > 1)::int AS shared_all,
+         COUNT(DISTINCT task_id) FILTER (WHERE contributor_count > 1 AND done_at >= NOW() - INTERVAL '30 days')::int AS shared_30d,
+         COUNT(DISTINCT task_id) FILTER (WHERE contributor_count > 1 AND done_at >= NOW() - INTERVAL '7 days')::int AS shared_7d,
          ROUND(COALESCE(SUM(credit_share) FILTER (WHERE effective_quality = 'valuable'), 0)::numeric, 2)::float8 AS valuable_all,
          ROUND(COALESCE(SUM(credit_share) FILTER (WHERE effective_quality = 'valuable' AND done_at >= NOW() - INTERVAL '30 days'), 0)::numeric, 2)::float8 AS valuable_30d,
          ROUND(COALESCE(SUM(credit_share) FILTER (WHERE effective_quality = 'valuable' AND done_at >= NOW() - INTERVAL '7 days'), 0)::numeric, 2)::float8 AS valuable_7d,
@@ -270,6 +336,8 @@ async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true 
          COALESCE(uc.participated_30d, 0) AS participated_30d,
          COALESCE(uc.participated_7d, 0) AS participated_7d,
          COALESCE(uc.shared_all, 0) AS shared_all,
+         COALESCE(uc.shared_30d, 0) AS shared_30d,
+         COALESCE(uc.shared_7d, 0) AS shared_7d,
          COALESCE(uc.valuable_all, 0) AS valuable_all,
          COALESCE(uc.valuable_30d, 0) AS valuable_30d,
          COALESCE(uc.valuable_7d, 0) AS valuable_7d,
@@ -334,10 +402,11 @@ async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true 
                  'display_name', u2.display_name,
                  'badge_color', u2.badge_color,
                  'share_pct', u2.share_pct,
+                 'exact_share', u2.exact_share,
                  'done_subtasks', u2.done_subtask_cnt,
                  'is_card_assignee', u2.is_card_assignee
                )
-               ORDER BY u2.share_pct DESC, u2.display_name ASC
+               ORDER BY u2.exact_share DESC, u2.display_name ASC
              ),
              '[]'::json
            )
@@ -348,6 +417,7 @@ async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true 
                u.display_name,
                u.badge_color,
                ROUND((tc.credit_share * 100)::numeric)::int AS share_pct,
+               tc.credit_share AS exact_share,
                tc.done_subtask_cnt,
                (tc.is_card_assignee = 1) AS is_card_assignee
              FROM task_credit tc
@@ -388,7 +458,14 @@ async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true 
       unattributed_completed_7d: 0
     },
     ...(includeAudit
-      ? { recent_completed: Array.isArray(row.recent_completed) ? row.recent_completed : [] }
+      ? {
+          recent_completed: Array.isArray(row.recent_completed)
+            ? row.recent_completed.map((rc) => ({
+                ...rc,
+                credited_users: normalizeCreditedUserShares(rc.credited_users)
+              }))
+            : []
+        }
       : {})
   };
 }
@@ -396,7 +473,7 @@ async function fetchLeaderboardSnapshot(queryFn, boardId, { includeAudit = true 
 function stripInternalGitHubFields(stats) {
   if (!stats) return null;
   const rolled = recomputeRollingCommitWindows(stats);
-  const { commit_details_cache: _omitCache, ...publicSafe } = rolled;
+  const { commit_details_cache: _omitCache, _meta: _omitMeta, ...publicSafe } = rolled;
   return publicSafe;
 }
 
@@ -599,6 +676,8 @@ export function createPublicLeaderboardRouter({
         participated_30d: tm.participated_30d ?? tm.completed_30d,
         participated_7d: tm.participated_7d ?? tm.completed_7d,
         shared_all: tm.shared_all ?? 0,
+        shared_30d: tm.shared_30d ?? 0,
+        shared_7d: tm.shared_7d ?? 0,
         valuable_all: tm.valuable_all,
         valuable_30d: tm.valuable_30d,
         valuable_7d: tm.valuable_7d,
@@ -673,13 +752,15 @@ export function createLeaderboardRouter({
     const sameRepo =
       board.github_repo === canonicalUrl && (board.github_branch || "") === branch;
     const existingDetailsCache = sameRepo ? board.github_stats?.commit_details_cache || {} : {};
+    const existingStats = sameRepo ? board.github_stats || null : null;
 
     const key = `cfg:${board.id}:${owner}/${repo}:${branch}:${expectedVersion}`;
     const stats = await coalescedFetch(key, {
       owner,
       repo,
       branch,
-      existingDetailsCache
+      existingDetailsCache,
+      existingStats
     });
 
     const { rows } = await queryFn(
@@ -922,7 +1003,10 @@ export function createLeaderboardRouter({
         return res.status(403).json({ error: "Only the requester or an admin can cancel this request." });
       }
 
-      await queryFn("DELETE FROM github_repo_requests WHERE id = $1", [reqId]);
+      await queryFn(
+        "DELETE FROM github_repo_requests WHERE id = $1 AND board_id = $2 AND status = 'pending'",
+        [reqId, board.id]
+      );
       const pendingRequests = await fetchPendingRepoRequests(queryFn, board.id);
       res.json({ pending_requests: pendingRequests });
     } catch (err) {
@@ -991,12 +1075,15 @@ export function createLeaderboardRouter({
     }
   });
 
-  router.post("/leaderboard/github/sync", async (_req, res) => {
+  router.post("/leaderboard/github/sync", async (req, res) => {
     try {
       const board = await defaultGetBoardWithGitHub(queryFn);
       if (!board.github_repo) {
         return res.status(400).json({ error: "No GitHub repository link is configured yet." });
       }
+
+      const isAutoSync = req.body?.auto === true;
+      const effectiveCooldownMs = isAutoSync ? Math.max(syncCooldownMs, 60 * 1000) : syncCooldownMs;
 
       const hasModernStats =
         board.github_stats &&
@@ -1005,7 +1092,7 @@ export function createLeaderboardRouter({
 
       if (board.github_synced_at && hasModernStats) {
         const elapsedMs = Date.now() - new Date(board.github_synced_at).getTime();
-        if (elapsedMs >= 0 && elapsedMs < syncCooldownMs) {
+        if (elapsedMs >= 0 && elapsedMs < effectiveCooldownMs) {
           return res.json({ github: formatGitHubResponse(board), cached: true });
         }
       }
@@ -1022,7 +1109,8 @@ export function createLeaderboardRouter({
         owner: parsed.owner,
         repo: parsed.repo,
         branch: parsed.branch,
-        existingDetailsCache
+        existingDetailsCache,
+        existingStats: board.github_stats || null
       });
 
       const { rows } = await queryFn(

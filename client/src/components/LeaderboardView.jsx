@@ -104,6 +104,7 @@ export default function LeaderboardView({
   setStatus
 }) {
   const isAdmin = !isPublicMode && currentUser?.role === "admin";
+  const canSelfLinkGitHub = !isPublicMode && Boolean(currentUser);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [period, setPeriod] = useState("all");
@@ -159,8 +160,9 @@ export default function LeaderboardView({
       setAutoSyncNotice("");
       if (!silentOnRateLimit) setGhError("");
       try {
-        const res = await api.syncLeaderboardGitHub();
+        const res = await api.syncLeaderboardGitHub({ auto: silentOnRateLimit });
         setGithubData(res.github);
+        setGhError("");
         if (!silentOnRateLimit) {
           setStatus?.(
             res.cached
@@ -174,7 +176,7 @@ export default function LeaderboardView({
         }
       } catch (err) {
         if (silentOnRateLimit) {
-          setAutoSyncNotice(`Auto-sync notice: ${err.message} (showing cached commits)`);
+          setAutoSyncNotice(err.message || "Could not refresh latest commits from GitHub.");
         } else {
           setGhError(err.message);
         }
@@ -186,10 +188,12 @@ export default function LeaderboardView({
   );
 
   const loadLeaderboard = useCallback(
-    async ({ syncInputs = true, autoSyncGitHub = false } = {}) => {
-      setLoading(true);
+    async ({ syncInputs = true, autoSyncGitHub = false, silent = false } = {}) => {
+      if (!silent) {
+        setLoading(true);
+        setAutoSyncNotice("");
+      }
       setError("");
-      setAutoSyncNotice("");
       try {
         const data = isPublicMode
           ? await api.getPublicLeaderboard()
@@ -231,7 +235,7 @@ export default function LeaderboardView({
       } catch (err) {
         setError(err.message || "Failed to load leaderboard.");
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     [isPublicMode, isAdmin, syncGitHubNow]
@@ -266,6 +270,17 @@ export default function LeaderboardView({
       if (period === "30d") return Number(tm.participated_30d ?? tm.completed_30d) || 0;
       if (period === "7d") return Number(tm.participated_7d ?? tm.completed_7d) || 0;
       return Number(tm.participated_all ?? tm.completed_all) || 0;
+    },
+    [period]
+  );
+
+  const getTicketShared = useCallback(
+    (tm) => {
+      const raw =
+        period === "30d" ? tm.shared_30d : period === "7d" ? tm.shared_7d : tm.shared_all;
+      if (raw === null || raw === undefined || raw === "") return undefined;
+      const num = Number(raw);
+      return Number.isFinite(num) ? num : undefined;
     },
     [period]
   );
@@ -473,6 +488,7 @@ export default function LeaderboardView({
       if (isAdmin) {
         const res = await api.saveLeaderboardGitHub(trimmed, branchInput.trim());
         setGithubData(res.github);
+        setAutoSyncNotice("");
         setRepoInput(res.github.repo_url || "");
         setBranchInput(res.github.branch || "");
         setStatus?.(`Synced commits from ${res.github.stats?.repo?.full_name || trimmed}.`);
@@ -497,6 +513,7 @@ export default function LeaderboardView({
     try {
       const res = await api.approveLeaderboardGitHubRequest(reqId);
       setGithubData(res.github);
+      setAutoSyncNotice("");
       setPendingRequests(res.pending_requests || []);
       setRepoInput(res.github.repo_url || "");
       setBranchInput(res.github.branch || "");
@@ -551,6 +568,7 @@ export default function LeaderboardView({
         try {
           const res = await api.saveLeaderboardGitHub("", "");
           setGithubData(res.github);
+          setAutoSyncNotice("");
           setRepoInput("");
           setBranchInput("");
           setStatus?.("GitHub repository unlinked from leaderboard.");
@@ -584,12 +602,12 @@ export default function LeaderboardView({
   }
 
   async function handleLinkMyGitHub(login) {
-    if (!isAdmin || linkingLogin) return;
+    if (!canSelfLinkGitHub || linkingLogin) return;
     setLinkingLogin(login || "__unlinking__");
     try {
       const res = await api.updateProfile({ github_username: login || "" });
       if (onProfileUpdated) onProfileUpdated(res.user);
-      await loadLeaderboard({ syncInputs: false, autoSyncGitHub: false });
+      await loadLeaderboard({ syncInputs: false, autoSyncGitHub: false, silent: true });
       setStatus?.(
         login ? `Linked your profile to GitHub @${login}.` : "Unlinked your GitHub handle."
       );
@@ -721,7 +739,12 @@ export default function LeaderboardView({
             Ticket Verification.
           </div>
         )}
-        {autoSyncNotice && <div className="lb-sync-banner">{autoSyncNotice}</div>}
+        {autoSyncNotice && (
+          <div className="lb-sync-banner">
+            ⚠ GitHub auto-sync notice: {autoSyncNotice}
+            {githubData.synced_at ? " (showing cached commits below)" : ""}
+          </div>
+        )}
         {error && <div className="error-box">{error}</div>}
 
         {loading ? (
@@ -882,11 +905,21 @@ export default function LeaderboardView({
                           <th style={{ width: 205 }}>
                             {rankMode === "quality" ? "Quality Score" : "Tickets Completed"}
                           </th>
-                          <th style={{ width: 155 }}>Valuable / Total</th>
+                          <th
+                            style={{ width: 155 }}
+                            title="Valuable / Total ticket credit shares (shared tickets split proportionally by card assignment + done subtasks)"
+                          >
+                            Valuable / Total
+                          </th>
                           {!isPublicMode && (
                             <th style={{ width: 85, textAlign: "center" }}>Open</th>
                           )}
-                          <th style={{ width: 95, textAlign: "center" }}>Subtasks</th>
+                          <th
+                            style={{ width: 95, textAlign: "center" }}
+                            title="All-time completed subtasks assigned to teammate"
+                          >
+                            Subtasks
+                          </th>
                           {!isPublicMode && <th style={{ width: 105 }}>Last Done</th>}
                         </tr>
                       </thead>
@@ -901,6 +934,11 @@ export default function LeaderboardView({
                             : undefined;
                           const rawCount = getTicketRaw(tm);
                           const participatedCount = getTicketParticipated(tm);
+                          const sharedCount = getTicketShared(tm);
+                          const soloCount =
+                            sharedCount !== undefined
+                              ? Math.max(0, participatedCount - sharedCount)
+                              : undefined;
                           const valuableCount = getTicketValuable(tm);
                           const lowCount = getTicketLow(tm);
 
@@ -968,13 +1006,25 @@ export default function LeaderboardView({
                               </td>
                               <td style={{ fontSize: 12 }}>
                                 <strong>{formatMetric(valuableCount)}</strong> / {formatMetric(rawCount)}
-                                {participatedCount > rawCount && (
+                                {sharedCount !== undefined && sharedCount > 0 ? (
                                   <span
                                     style={{ fontSize: 10, color: "#555", marginLeft: 4 }}
-                                    title={`Co-completed across ${participatedCount} tickets`}
+                                    title={`Participated in ${participatedCount} ticket(s): ${soloCount} solo + ${sharedCount} shared (credit split proportionally)`}
                                   >
-                                    ({participatedCount} shared+solo)
+                                    {soloCount > 0
+                                      ? `(${soloCount} solo, ${sharedCount} shared)`
+                                      : `(${sharedCount} shared)`}
                                   </span>
+                                ) : (
+                                  sharedCount === undefined &&
+                                  participatedCount > rawCount && (
+                                    <span
+                                      style={{ fontSize: 10, color: "#555", marginLeft: 4 }}
+                                      title={`Participated across ${participatedCount} tickets (credit split proportionally)`}
+                                    >
+                                      {`(${participatedCount} tickets)`}
+                                    </span>
+                                  )
                                 )}
                                 {lowCount > 0 && (
                                   <span
@@ -1138,16 +1188,51 @@ export default function LeaderboardView({
                         placeholder="https://github.com/owner/repo or owner/repo"
                       />
                     </div>
-                    <div style={{ flex: "1 1 130px", maxWidth: 180 }}>
-                      <label style={{ display: "block", fontSize: 12, fontWeight: "bold", marginBottom: 2 }}>
-                        Branch (optional):
-                      </label>
+                    <div style={{ flex: "1 1 175px", maxWidth: 220 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 6,
+                          marginBottom: 2
+                        }}
+                      >
+                        <label
+                          htmlFor="lb-branch-input"
+                          style={{ fontSize: 12, fontWeight: "bold" }}
+                        >
+                          Branch (optional):
+                        </label>
+                        <label
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 3,
+                            fontSize: 11,
+                            color: "#333",
+                            cursor: "pointer",
+                            whiteSpace: "nowrap"
+                          }}
+                          title="Track commits across all branches (*)"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={branchInput.trim() === "*"}
+                            onChange={(e) => setBranchInput(e.target.checked ? "*" : "")}
+                            disabled={savingRepo || syncingRepo}
+                          />
+                          All branches
+                        </label>
+                      </div>
                       <input
+                        id="lb-branch-input"
                         type="text"
                         className="retro-input"
                         value={branchInput}
                         onChange={(e) => setBranchInput(e.target.value)}
-                        placeholder="Default branch"
+                        placeholder="Default branch (* = all)"
+                        title="Leave blank for repo default branch, enter a branch name, or enter * to track all branches"
                       />
                     </div>
                     <div style={{ display: "flex", gap: 4, alignItems: "flex-end", flexWrap: "wrap" }}>
@@ -1213,7 +1298,14 @@ export default function LeaderboardView({
                             ) : (
                               <strong>{reqItem.repo_url}</strong>
                             )}
-                            {reqItem.branch && <span> (branch: {reqItem.branch})</span>}{" "}
+                            {reqItem.branch && (
+                              <span>
+                                {" "}
+                                {reqItem.branch === "*"
+                                  ? "(all branches)"
+                                  : `(branch: ${reqItem.branch})`}
+                              </span>
+                            )}{" "}
                             <span style={{ color: "#555" }}>
                               &bull; requested by{" "}
                               {reqItem.requested_by
@@ -1264,6 +1356,19 @@ export default function LeaderboardView({
                 )}
 
                 {ghError && <div className="error-box">{ghError}</div>}
+                {autoSyncNotice && (
+                  <div className="lb-sync-warning">
+                    <strong>⚠ Could not refresh latest commits:</strong> {autoSyncNotice}
+                    {githubData.synced_at
+                      ? ` — showing cached commits from ${formatSyncTime(githubData.synced_at)}.`
+                      : "."}
+                  </div>
+                )}
+                {!githubData.stats?.hidden_private && githubData.stats?.sync_warning && (
+                  <div className="lb-sync-warning">
+                    <strong>⚠ Partial GitHub sync:</strong> {githubData.stats.sync_warning}
+                  </div>
+                )}
 
                 {githubData.stats?.hidden_private ? (
                   <div
@@ -1373,8 +1478,14 @@ export default function LeaderboardView({
                     )}
                     {githubData.stats?.branch_commits_capped && (
                       <div style={{ fontSize: 11, color: "#666", marginBottom: 6 }}>
-                        Note: Non-default branch counts are tallied from the latest 500 commits on{" "}
-                        <code>{repoInfo.tracked_branch}</code>.
+                        {repoInfo.tracked_branch === "all branches" ? (
+                          "Note: Multi-branch commit counts are tallied across recent branch commits."
+                        ) : (
+                          <>
+                            Note: Non-default branch counts are tallied from the latest 500 commits on{" "}
+                            <code>{repoInfo.tracked_branch}</code>.
+                          </>
+                        )}
                       </div>
                     )}
                     {githubData.stats?.contributors_truncated && period === "all" && (
@@ -1405,7 +1516,12 @@ export default function LeaderboardView({
                               <th style={{ width: 145 }}>Valuable / Raw</th>
                               <th style={{ width: 65, textAlign: "center" }}>PRs</th>
                               <th style={{ width: 105, textAlign: "center" }}>Code Diff</th>
-                              <th style={{ width: 70, textAlign: "center" }}>Days</th>
+                              <th
+                                style={{ width: 70, textAlign: "center" }}
+                                title={`Active coding days (last ${period === "7d" ? "7d" : "30d"})`}
+                              >
+                                Days
+                              </th>
                               {!isPublicMode && <th style={{ width: 165 }}>Latest Commit</th>}
                             </tr>
                           </thead>
@@ -1482,7 +1598,16 @@ export default function LeaderboardView({
 
                                       {c.is_bot && <span className="lb-bot-pill">BOT</span>}
                                       {c.type === "Anonymous" && (
-                                        <span style={{ fontSize: 11, color: "#777" }}>(git author)</span>
+                                        <span
+                                          style={{ fontSize: 11, color: "#777" }}
+                                          title={
+                                            isPublicMode
+                                              ? "Commit email is not linked to a GitHub account"
+                                              : "Commit email is not linked to a GitHub account, so [this is me] is unavailable"
+                                          }
+                                        >
+                                          (git author)
+                                        </span>
                                       )}
 
                                       {!isPublicMode && (
@@ -1498,7 +1623,10 @@ export default function LeaderboardView({
                                             >
                                               @{linkedTeammate.username}
                                             </span>
-                                            {isAdmin && isMyRow && (
+                                            {isMyRow && (
+                                              <span className="lb-you-pill">(you)</span>
+                                            )}
+                                            {canSelfLinkGitHub && isMyRow && (
                                               <button
                                                 type="button"
                                                 className="task-delete"
@@ -1512,7 +1640,7 @@ export default function LeaderboardView({
                                             )}
                                           </>
                                         ) : (
-                                          isAdmin &&
+                                          canSelfLinkGitHub &&
                                           c.login &&
                                           !c.is_bot && (
                                             <button
@@ -1521,7 +1649,11 @@ export default function LeaderboardView({
                                               style={{ fontSize: 10 }}
                                               disabled={Boolean(linkingLogin)}
                                               onClick={() => handleLinkMyGitHub(c.login)}
-                                              title={`Pair @${c.login} with your GoodOld Kanban account`}
+                                              title={
+                                                currentUser?.github_username
+                                                  ? `Switch your linked GitHub account from @${currentUser.github_username} to @${c.login}`
+                                                  : `Pair @${c.login} with your GoodOld Kanban account`
+                                              }
                                             >
                                               {linkingLogin === c.login ? "linking..." : "[this is me]"}
                                             </button>
@@ -1547,7 +1679,14 @@ export default function LeaderboardView({
                                       </span>
                                     </div>
                                   </td>
-                                  <td style={{ fontSize: 12 }}>
+                                  <td
+                                    style={{ fontSize: 12 }}
+                                    title={`${valuableCommits} valuable, ${lowCommits} low-signal${
+                                      period === "all" && c.merge_commits
+                                        ? `, ${c.merge_commits} merge`
+                                        : ""
+                                    } out of ${rawCommits} commit(s)`}
+                                  >
                                     <strong>{valuableCommits}</strong> / {rawCommits}
                                     {lowCommits > 0 && (
                                       <span

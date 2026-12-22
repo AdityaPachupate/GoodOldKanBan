@@ -8,6 +8,7 @@ const BRANCH_RE = /^[^\s?#\\]+$/;
 const MAX_STORED_CONTRIBUTORS = 150;
 const MAX_STORED_RECENT_COMMITS = 25;
 const MAX_DETAILS_CACHE_SHAS = 100;
+const STATS_SCHEMA_VERSION = 2;
 
 const etagCache = new Map();
 
@@ -121,7 +122,11 @@ export function parseGitHubRepoUrl(rawInput, explicitBranch = "") {
     repo = segments[1].replace(/\.git$/i, "");
 
     if (segments.length >= 4 && (segments[2] === "tree" || segments[2] === "commits")) {
-      branchFromUrl = decodeURIComponent(segments.slice(3).join("/"));
+      try {
+        branchFromUrl = decodeURIComponent(segments.slice(3).join("/"));
+      } catch {
+        return { error: "Invalid URL encoding in GitHub branch path." };
+      }
     }
   }
 
@@ -259,14 +264,15 @@ function buildGitHubHeaders(extraHeaders = {}) {
 async function githubRequest(
   url,
   fetchImpl,
-  { allow403TooLarge = false, allowPrUnavailable = false, useEtag = false } = {}
+  { allow403TooLarge = false, allowPrUnavailable = false, useEtag = false, persistedEtag = "" } = {}
 ) {
   let currentUrl = url;
   let res;
   const cachedEntry = useEtag ? etagCache.get(url) : null;
+  const requestEtag = cachedEntry?.etag || persistedEtag || "";
 
   for (let hop = 0; hop <= 3; hop += 1) {
-    const extra = cachedEntry?.etag && hop === 0 ? { "If-None-Match": cachedEntry.etag } : {};
+    const extra = requestEtag && hop === 0 ? { "If-None-Match": requestEtag } : {};
     try {
       res = await fetchImpl(currentUrl, {
         method: "GET",
@@ -309,16 +315,27 @@ async function githubRequest(
       status: 304,
       data: cachedEntry.data,
       nextUrl: cachedEntry.nextUrl,
-      rateLimitRemaining
+      rateLimitRemaining,
+      etag: cachedEntry.etag
+    };
+  }
+  if (res.status === 304 && persistedEtag) {
+    return {
+      status: 304,
+      data: null,
+      nextUrl: null,
+      rateLimitRemaining,
+      etag: res.headers?.get?.("etag") || persistedEtag,
+      fromPersistedEtag: true
     };
   }
 
   if (res.status === 202) {
-    return { status: 202, data: null, nextUrl: null, rateLimitRemaining };
+    return { status: 202, data: null, nextUrl: null, rateLimitRemaining, etag: "" };
   }
 
   if (res.status === 204 || res.status === 409) {
-    return { status: res.status, data: [], nextUrl: null, rateLimitRemaining };
+    return { status: res.status, data: [], nextUrl: null, rateLimitRemaining, etag: "" };
   }
 
   const body = await res.json().catch(() => null);
@@ -326,22 +343,28 @@ async function githubRequest(
   if (!res.ok) {
     const resetHeader = res.headers?.get?.("x-ratelimit-reset");
     const retryAfter = res.headers?.get?.("retry-after");
+    const isRateLimit =
+      res.status === 429 ||
+      (res.status === 403 &&
+        (remainingHeader === "0" || Boolean(retryAfter) || /rate limit/i.test(body?.message || "")));
 
     if (allow403TooLarge && res.status === 403 && /too large/i.test(body?.message || "")) {
-      return { status: 403, tooLarge: true, data: [], nextUrl: null, rateLimitRemaining };
+      return { status: 403, tooLarge: true, data: [], nextUrl: null, rateLimitRemaining, etag: "" };
     }
     if (allowPrUnavailable && (res.status === 404 || res.status === 410 || res.status === 403)) {
-      if (remainingHeader !== "0" && !retryAfter) {
-        return { status: res.status, data: [], nextUrl: null, rateLimitRemaining };
+      if (!isRateLimit) {
+        return { status: res.status, data: [], nextUrl: null, rateLimitRemaining, etag: "" };
       }
     }
 
-    if (res.status === 429 || (res.status === 403 && (remainingHeader === "0" || retryAfter))) {
-      const resetHint = resetHeader
-        ? ` Resets at ${new Date(Number(resetHeader) * 1000).toLocaleTimeString("en-US")}.`
-        : retryAfter
-          ? ` Retry after ${retryAfter}s.`
-          : "";
+    if (isRateLimit) {
+      const resetSeconds = resetHeader ? Number(resetHeader) : NaN;
+      const resetHint =
+        Number.isFinite(resetSeconds) && resetSeconds > 0
+          ? ` Resets at ${new Date(resetSeconds * 1000).toLocaleTimeString("en-US")}.`
+          : retryAfter
+            ? ` Retry after ${retryAfter}s.`
+            : "";
       throw new GitHubApiError(
         `GitHub API rate limit reached.${resetHint} Configure GITHUB_TOKEN on the server for higher limits.`,
         429
@@ -363,7 +386,7 @@ async function githubRequest(
   }
 
   const nextUrl = parseNextLink(res.headers?.get?.("link"));
-  const etag = res.headers?.get?.("etag");
+  const etag = res.headers?.get?.("etag") || "";
   if (useEtag && etag && body !== null) {
     if (etagCache.size >= 250) {
       const firstKey = etagCache.keys().next().value;
@@ -376,7 +399,8 @@ async function githubRequest(
     status: res.status,
     data: body,
     nextUrl,
-    rateLimitRemaining
+    rateLimitRemaining,
+    etag: etag || cachedEntry?.etag || persistedEtag || ""
   };
 }
 
@@ -400,6 +424,15 @@ function firstLine(message) {
 
 function toUtcDayKey(dateMs) {
   return new Date(dateMs).toISOString().slice(0, 10);
+}
+
+function getCommitDateIso(commit) {
+  return commit?.commit?.author?.date || commit?.commit?.committer?.date || null;
+}
+
+function getCommitDateMs(commit) {
+  const dateIso = getCommitDateIso(commit);
+  return dateIso ? Date.parse(dateIso) : NaN;
 }
 
 function summarizeCommitDetails(commitPayload) {
@@ -448,7 +481,7 @@ function summarizeRecentCommits(commits, nowMs, detailsCache = {}, mergedPrs = [
     const login = c?.author?.login || "";
     const commitAuthorName = c?.commit?.author?.name || login || "Unknown";
     const commitAuthorEmail = c?.commit?.author?.email || "";
-    const dateIso = c?.commit?.author?.date || c?.commit?.committer?.date || null;
+    const dateIso = getCommitDateIso(c);
     const dateMs = dateIso ? Date.parse(dateIso) : NaN;
     const msg = firstLine(c?.commit?.message);
     const bucketKey = login
@@ -853,17 +886,30 @@ export async function fetchGitHubCommitStats({
   repo,
   branch = "",
   existingDetailsCache = {},
+  existingStats = null,
   fetchImpl = fetch,
   sleepFn = defaultSleep,
   nowMs = Date.now()
 }) {
   const useEtag = fetchImpl === fetch;
   const repoUrl = `${GITHUB_API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const repoResp = await githubRequest(repoUrl, fetchImpl, { useEtag });
-  const repoData = repoResp.data;
+  const sameRepoForEtag =
+    !existingStats?.repo?.full_name ||
+    existingStats.repo.full_name.toLowerCase() === `${owner}/${repo}`.toLowerCase();
+  const persistedRepoEtag =
+    existingStats?.repo && sameRepoForEtag ? existingStats?._meta?.repo_etag || "" : "";
+
+  const repoResp = await githubRequest(repoUrl, fetchImpl, {
+    useEtag,
+    persistedEtag: persistedRepoEtag
+  });
+  const rawRepoData = repoResp.data;
   let lastRemaining = repoResp.rateLimitRemaining;
 
-  const resolvedOwner = repoData?.owner?.login || owner;
+  const resolvedOwner =
+    rawRepoData?.owner?.login ||
+    existingStats?.repo?.full_name?.split("/")?.[0] ||
+    owner;
   if (!isGitHubOwnerAllowed(resolvedOwner)) {
     throw new GitHubApiError(
       `GitHub owner "${resolvedOwner}" is not in ALLOWED_GITHUB_OWNERS.`,
@@ -871,12 +917,85 @@ export async function fetchGitHubCommitStats({
     );
   }
 
+  const allBranchesMode = branch === "*";
+  const expectedDefaultBranch =
+    rawRepoData?.default_branch || existingStats?.repo?.default_branch || "main";
+  const expectedTrackedBranch = allBranchesMode
+    ? "all branches"
+    : branch || expectedDefaultBranch;
+
+  const hasValidExistingStats =
+    existingStats &&
+    Array.isArray(existingStats.contributors) &&
+    existingStats._meta?.schema_version === STATS_SCHEMA_VERSION &&
+    !existingStats.stats_computing &&
+    !existingStats.sync_warning &&
+    existingStats.contributors.every((c) => c.quality_score_all !== undefined);
+
+  const isSameTrackedBranch =
+    expectedTrackedBranch === existingStats?.repo?.tracked_branch;
+  const isSameRepoStats =
+    !existingStats?.repo?.full_name ||
+    existingStats.repo.full_name.toLowerCase() ===
+      (rawRepoData?.full_name || `${owner}/${repo}`).toLowerCase();
+
+  const canShortCircuit =
+    Boolean(hasValidExistingStats) &&
+    isSameRepoStats &&
+    isSameTrackedBranch &&
+    ((repoResp.status === 304 && Boolean(repoResp.fromPersistedEtag)) ||
+      (repoResp.status === 304 && Boolean(rawRepoData)) ||
+      (Boolean(rawRepoData?.pushed_at) &&
+        existingStats?.repo?.pushed_at === rawRepoData.pushed_at));
+
+  if (canShortCircuit) {
+    const refreshedRepo = rawRepoData
+      ? {
+          full_name: rawRepoData.full_name || existingStats.repo?.full_name || `${owner}/${repo}`,
+          html_url: sanitizeHttpsUrl(
+            rawRepoData.html_url || existingStats.repo?.html_url || `https://github.com/${owner}/${repo}`,
+            ["github.com", "www.github.com"]
+          ),
+          description: rawRepoData.description || "",
+          is_private: Boolean(rawRepoData.private),
+          default_branch: rawRepoData.default_branch || expectedDefaultBranch,
+          tracked_branch: expectedTrackedBranch,
+          stargazers_count: Number(rawRepoData.stargazers_count) || 0,
+          open_issues_count: Number(rawRepoData.open_issues_count) || 0,
+          pushed_at: rawRepoData.pushed_at || existingStats.repo?.pushed_at || null
+        }
+      : {
+          ...(existingStats.repo || {}),
+          tracked_branch: expectedTrackedBranch
+        };
+
+    const refreshedStats = {
+      ...existingStats,
+      repo: refreshedRepo,
+      sync_warning: "",
+      _meta: {
+        schema_version: STATS_SCHEMA_VERSION,
+        repo_etag: repoResp.etag || existingStats._meta?.repo_etag || ""
+      }
+    };
+    return recomputeRollingCommitWindows(refreshedStats, nowMs);
+  }
+
+  const repoData = rawRepoData || {
+    ...(existingStats?.repo || {}),
+    private: Boolean(existingStats?.repo?.is_private ?? existingStats?.repo?.private),
+    owner: { login: resolvedOwner }
+  };
+
   const defaultBranch = repoData.default_branch || "main";
-  const trackedBranch = branch || defaultBranch;
-  const usingDefaultBranch = trackedBranch === defaultBranch;
+  const trackedBranch = allBranchesMode ? "all branches" : branch || defaultBranch;
+  const usingDefaultBranch = !allBranchesMode && trackedBranch === defaultBranch;
 
   const ms30d = 30 * 24 * 60 * 60 * 1000;
-  const since30dIso = new Date(nowMs - ms30d).toISOString();
+  const cutoff30dMs = nowMs - ms30d;
+  const hasToken = Boolean((process.env.GITHUB_TOKEN || "").trim());
+  const maxInspect = hasToken ? 25 : 12;
+  const minSafeQuota = hasToken ? 100 : 18;
 
   let rawContributors = [];
   let contributorsTruncated = false;
@@ -885,8 +1004,112 @@ export async function fetchGitHubCommitStats({
   let commitsList = [];
   let commitsWindowCapped = false;
   let branchCommitsCapped = false;
+  const syncWarnings = [];
 
-  if (usingDefaultBranch) {
+  if (allBranchesMode) {
+    const branchesResp = await githubRequest(
+      `${repoUrl}/branches?per_page=30`,
+      fetchImpl,
+      { useEtag }
+    );
+    lastRemaining = branchesResp.rateLimitRemaining ?? lastRemaining;
+    const rawBranches = Array.isArray(branchesResp.data) ? branchesResp.data : [];
+
+    const orderedBranches = [];
+    const seenBranchNames = new Set();
+    if (rawBranches.length > 0 && defaultBranch) {
+      orderedBranches.push(defaultBranch);
+      seenBranchNames.add(defaultBranch);
+    }
+    for (const b of rawBranches) {
+      const name = b?.name;
+      if (name && !seenBranchNames.has(name)) {
+        orderedBranches.push(name);
+        seenBranchNames.add(name);
+      }
+      if (orderedBranches.length >= 10) break;
+    }
+
+    if (rawBranches.length > 10 || branchesResp.nextUrl) {
+      branchCommitsCapped = true;
+    }
+
+    const seenShas = new Set();
+    const dedupedCommits = [];
+    let fetchedBranches = 0;
+    for (const bName of orderedBranches) {
+      if (lastRemaining !== null && lastRemaining <= minSafeQuota) {
+        if (dedupedCommits.length > 0) {
+          branchCommitsCapped = true;
+          syncWarnings.push("Some branches skipped to conserve GitHub API quota");
+          break;
+        }
+        if (fetchedBranches > 0 && orderedBranches.length > fetchedBranches) {
+          throw new GitHubApiError(
+            "GitHub API quota too low to inspect remaining branches. Try again later or configure GITHUB_TOKEN.",
+            429
+          );
+        }
+      }
+      try {
+        const page = await githubRequest(
+          `${repoUrl}/commits?sha=${encodeURIComponent(bName)}&per_page=100`,
+          fetchImpl,
+          { useEtag }
+        );
+        lastRemaining = page.rateLimitRemaining ?? lastRemaining;
+        fetchedBranches += 1;
+        if (page.nextUrl) {
+          branchCommitsCapped = true;
+        }
+        const batch = Array.isArray(page.data) ? page.data : [];
+        for (const c of batch) {
+          const sha = String(c?.sha || "");
+          if (sha) {
+            if (seenShas.has(sha)) continue;
+            seenShas.add(sha);
+          }
+          dedupedCommits.push(c);
+        }
+      } catch (err) {
+        if (err instanceof GitHubApiError && err.statusCode === 429 && dedupedCommits.length > 0) {
+          branchCommitsCapped = true;
+          syncWarnings.push("Some branches skipped (GitHub API rate limit reached)");
+          break;
+        }
+        throw err;
+      }
+    }
+
+    dedupedCommits.sort((a, b) => {
+      const msA = getCommitDateMs(a);
+      const msB = getCommitDateMs(b);
+      return (Number.isNaN(msB) ? -Infinity : msB) - (Number.isNaN(msA) ? -Infinity : msA);
+    });
+    commitsList = dedupedCommits;
+
+    if (lastRemaining === null || lastRemaining > minSafeQuota) {
+      try {
+        const contribPage = await githubRequest(
+          `${repoUrl}/contributors?per_page=100&anon=1`,
+          fetchImpl,
+          { allow403TooLarge: true, useEtag }
+        );
+        lastRemaining = contribPage.rateLimitRemaining ?? lastRemaining;
+        if (contribPage.status !== 202 && !contribPage.tooLarge && Array.isArray(contribPage.data)) {
+          rawContributors = contribPage.data;
+          if (contribPage.nextUrl) {
+            contributorsTruncated = true;
+          }
+        }
+      } catch (err) {
+        if (!(err instanceof GitHubApiError && err.statusCode === 429)) {
+          throw err;
+        }
+        syncWarnings.push("All-time contributor totals skipped (GitHub API rate limit reached)");
+      }
+    }
+  } else if (usingDefaultBranch) {
     let nextContribUrl = `${repoUrl}/contributors?per_page=100&anon=1`;
     let contribPageCount = 0;
     while (nextContribUrl && contribPageCount < 3) {
@@ -923,32 +1146,33 @@ export async function fetchGitHubCommitStats({
       contributorsTruncated = true;
     }
 
-    let nextCommitUrl = `${repoUrl}/commits?sha=${encodeURIComponent(trackedBranch)}&since=${encodeURIComponent(since30dIso)}&per_page=100`;
+    let allFetchedCommits = [];
+    let nextCommitUrl = `${repoUrl}/commits?sha=${encodeURIComponent(trackedBranch)}&per_page=100`;
     let commitPageCount = 0;
+    let reachedOlderThan30d = false;
     while (nextCommitUrl && commitPageCount < 3) {
       const page = await githubRequest(nextCommitUrl, fetchImpl, { useEtag });
       lastRemaining = page.rateLimitRemaining ?? lastRemaining;
       const batch = Array.isArray(page.data) ? page.data : [];
-      commitsList = commitsList.concat(batch);
+      allFetchedCommits = allFetchedCommits.concat(batch);
       nextCommitUrl = page.nextUrl;
       commitPageCount += 1;
       if (batch.length === 0) break;
-    }
-    if (nextCommitUrl) {
-      commitsWindowCapped = true;
-    }
 
-    if (commitsList.length === 0) {
-      const latestPage = await githubRequest(
-        `${repoUrl}/commits?sha=${encodeURIComponent(trackedBranch)}&per_page=25`,
-        fetchImpl,
-        { useEtag }
-      );
-      lastRemaining = latestPage.rateLimitRemaining ?? lastRemaining;
-      if (Array.isArray(latestPage.data)) {
-        commitsList = latestPage.data;
+      const lastCommitDateMs = getCommitDateMs(batch[batch.length - 1]);
+      if (!Number.isNaN(lastCommitDateMs) && lastCommitDateMs < cutoff30dMs) {
+        reachedOlderThan30d = true;
+        break;
       }
     }
+
+    const recentCommits30d = allFetchedCommits.filter((c) => {
+      const dateMs = getCommitDateMs(c);
+      return Number.isNaN(dateMs) || dateMs >= cutoff30dMs;
+    });
+    commitsList =
+      recentCommits30d.length > 0 ? recentCommits30d : allFetchedCommits.slice(0, 25);
+    commitsWindowCapped = Boolean(nextCommitUrl && !reachedOlderThan30d);
   } else {
     let nextCommitUrl = `${repoUrl}/commits?sha=${encodeURIComponent(trackedBranch)}&per_page=100`;
     let commitPageCount = 0;
@@ -979,24 +1203,36 @@ export async function fetchGitHubCommitStats({
       if (Array.isArray(prPage.data)) {
         mergedPrs = prPage.data.filter((pr) => Boolean(pr?.merged_at));
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.statusCode === 429) {
+        syncWarnings.push("Merged PR stats skipped (GitHub API rate limit reached)");
+      } else {
+        syncWarnings.push("Merged PR stats temporarily unavailable from GitHub");
+      }
       mergedPrs = [];
     }
   }
 
   // Budget-aware diff inspection for latest non-merge commits (cached by immutable SHA)
-  const hasToken = Boolean((process.env.GITHUB_TOKEN || "").trim());
-  const maxInspect = hasToken ? 25 : 12;
-  const minSafeQuota = hasToken ? 100 : 18;
-  const detailsCache = { ...(existingDetailsCache || {}) };
+  const initialCacheSource =
+    existingDetailsCache && Object.keys(existingDetailsCache).length > 0
+      ? existingDetailsCache
+      : existingStats?.commit_details_cache || {};
+  const detailsCache = { ...initialCacheSource };
   let inspectedNow = 0;
+  let skippedDiffsForQuota = false;
+  let skippedDiffsForRateLimit = false;
+  let skippedDiffsForError = false;
 
   for (const c of commitsList.slice(0, maxInspect)) {
     const sha = String(c?.sha || "");
     if (!sha || detailsCache[sha]) continue;
     const isMerge = Array.isArray(c?.parents) && c.parents.length > 1;
     if (isMerge) continue;
-    if (lastRemaining !== null && lastRemaining <= minSafeQuota) break;
+    if (lastRemaining !== null && lastRemaining <= minSafeQuota) {
+      skippedDiffsForQuota = true;
+      break;
+    }
     if (inspectedNow >= maxInspect) break;
 
     try {
@@ -1011,8 +1247,20 @@ export async function fetchGitHubCommitStats({
       }
       inspectedNow += 1;
     } catch (err) {
-      if (err instanceof GitHubApiError && err.statusCode === 429) break;
+      if (err instanceof GitHubApiError && err.statusCode === 429) {
+        skippedDiffsForRateLimit = true;
+        break;
+      }
+      skippedDiffsForError = true;
     }
+  }
+
+  if (skippedDiffsForRateLimit) {
+    syncWarnings.push("Some commit code diffs skipped (GitHub API rate limit reached)");
+  } else if (skippedDiffsForQuota) {
+    syncWarnings.push("Some commit code diffs skipped to conserve GitHub API quota");
+  } else if (skippedDiffsForError) {
+    syncWarnings.push("Some commit code diffs could not be fetched from GitHub");
   }
 
   // Keep commit_details_cache bounded to latest SHAs
@@ -1035,7 +1283,7 @@ export async function fetchGitHubCommitStats({
   const seenLogins = new Set();
   const seenAnonKeys = new Set();
 
-  if (usingDefaultBranch && rawContributors.length > 0) {
+  if ((usingDefaultBranch || allBranchesMode) && rawContributors.length > 0) {
     contributors = rawContributors.map((c) => {
       if (c.type === "Anonymous") {
         const anonName = c.name || "Unknown Author";
@@ -1055,7 +1303,7 @@ export async function fetchGitHubCommitStats({
           html_url: "",
           type: "Anonymous",
           is_bot: false,
-          totalCommits: Number(c.contributions) || 0,
+          totalCommits: Math.max(Number(c.contributions) || 0, exactAnonMatch?.count || 0),
           recentMatch: exactAnonMatch
         });
       }
@@ -1076,7 +1324,7 @@ export async function fetchGitHubCommitStats({
         ),
         type: c.type || "User",
         is_bot: bot,
-        totalCommits: Number(c.contributions) || 0,
+        totalCommits: Math.max(Number(c.contributions) || 0, recentMatch?.count || 0),
         recentMatch
       });
     });
@@ -1090,7 +1338,7 @@ export async function fetchGitHubCommitStats({
             login: entry.login,
             name: entry.name || entry.login,
             avatar_url: entry.avatar_url,
-            html_url: entry.html_url,
+            html_url: entry.html_url || sanitizeHttpsUrl(`https://github.com/${entry.login}`, ["github.com"]),
             type: entry.type || "User",
             is_bot: isBotLogin(entry.login, entry.type),
             totalCommits: entry.count,
@@ -1099,24 +1347,23 @@ export async function fetchGitHubCommitStats({
         );
       }
     }
-    if (contributorsTruncated) {
-      for (const entry of byAnon.values()) {
-        const anonKey = hashAnonKey(entry.name, entry.email);
-        if (!seenAnonKeys.has(anonKey)) {
-          contributors.push(
-            buildContributorOutput({
-              key: anonKey,
-              login: null,
-              name: entry.name,
-              avatar_url: "",
-              html_url: "",
-              type: "Anonymous",
-              is_bot: false,
-              totalCommits: entry.count,
-              recentMatch: entry
-            })
-          );
-        }
+    for (const entry of byAnon.values()) {
+      const anonKey = hashAnonKey(entry.name, entry.email);
+      if (!seenAnonKeys.has(anonKey)) {
+        seenAnonKeys.add(anonKey);
+        contributors.push(
+          buildContributorOutput({
+            key: anonKey,
+            login: null,
+            name: entry.name,
+            avatar_url: "",
+            html_url: "",
+            type: "Anonymous",
+            is_bot: false,
+            totalCommits: entry.count,
+            recentMatch: entry
+          })
+        );
       }
     }
   } else {
@@ -1189,7 +1436,12 @@ export async function fetchGitHubCommitStats({
     commits_window_capped: commitsWindowCapped,
     branch_commits_capped: branchCommitsCapped,
     stats_computing: statsComputing,
-    contributors_fallback: contributorsFallback
+    contributors_fallback: contributorsFallback,
+    sync_warning: [...new Set(syncWarnings)].join(" · "),
+    _meta: {
+      schema_version: STATS_SCHEMA_VERSION,
+      repo_etag: repoResp.etag || ""
+    }
   };
 
   return recomputeRollingCommitWindows(rawStats, nowMs);

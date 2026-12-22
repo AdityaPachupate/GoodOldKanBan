@@ -43,11 +43,9 @@ export default function SettingsView({
     try {
       const payload = {
         display_name: trimmed,
-        badge_color: badgeColor
+        badge_color: badgeColor,
+        github_username: githubUsername.trim()
       };
-      if (currentUser?.role === "admin") {
-        payload.github_username = githubUsername.trim();
-      }
       if (newPassword) {
         payload.current_password = currentPassword;
         payload.new_password = newPassword;
@@ -100,7 +98,7 @@ export default function SettingsView({
       <div className="retro-panel" style={{ maxWidth: 600 }}>
         <h2>👤 My Profile</h2>
         <form onSubmit={handleSaveProfile} style={{ marginBottom: 28 }}>
-          <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 12, fontSize: 13 }}>
+          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginBottom: 12, fontSize: 13 }}>
             <div>
               <strong>User ID:</strong> @{currentUser?.username}
             </div>
@@ -131,17 +129,15 @@ export default function SettingsView({
             </div>
             <div style={{ flex: 1, minWidth: 160 }}>
               <label style={{ display: "block", fontWeight: "bold", marginBottom: 4 }}>
-                GitHub Username {currentUser?.role === "admin" ? "(optional)" : "(managed by admin)"}
+                GitHub Username (optional)
               </label>
               <input
                 type="text"
                 className="retro-input"
                 value={githubUsername}
                 onChange={(e) => setGithubUsername(e.target.value)}
-                disabled={currentUser?.role !== "admin"}
-                placeholder={currentUser?.role === "admin" ? "e.g. octocat" : "Not paired"}
-                maxLength={60}
-                style={currentUser?.role !== "admin" ? { background: "#eeeeee", color: "#555" } : undefined}
+                placeholder="e.g. octocat"
+                maxLength={100}
               />
             </div>
             <div>

@@ -177,8 +177,11 @@ export const api = {
     }),
   cancelLeaderboardGitHubRequest: (id) =>
     request(`/api/leaderboard/github/requests/${id}`, { method: "DELETE" }),
-  syncLeaderboardGitHub: () =>
-    request("/api/leaderboard/github/sync", { method: "POST" }),
+  syncLeaderboardGitHub: (options = {}) =>
+    request("/api/leaderboard/github/sync", {
+      method: "POST",
+      body: JSON.stringify(options)
+    }),
   getPublicLeaderboardStatus: () => request("/api/public/leaderboard/status"),
   getPublicLeaderboard: () => request("/api/public/leaderboard")
 };
